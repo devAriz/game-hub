@@ -1,0 +1,358 @@
+"""Entry point for Game Hub: window setup, settings, transitions, and main loop."""
+
+import importlib
+import os
+import pygame
+import common
+import lobby
+import motion
+import settings
+import sounds
+import theme
+
+# Table of (display title, module name) in display order.
+GAMES = [
+    ("Tic Tac Toe", "tictactoe"),
+    ("Draughts", "draughts"),
+    ("Chess", "chess_game"),
+    ("Rock Paper Scissors", "rps"),
+    ("Connect Four", "connect_four"),
+    ("Snakes and Ladders", "snakes_ladders"),
+]
+
+
+def _create_window():
+    """Open a 1280 x 720 resizable scaled window, falling back if SCALED fails."""
+    os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
+    flags = pygame.SCALED | pygame.RESIZABLE
+    if os.environ.get("SDL_VIDEODRIVER") == "dummy":
+        flags = 0  # The invisible test display cannot scale.
+    try:
+        screen = pygame.display.set_mode((common.WIDTH, common.HEIGHT), flags)
+    except pygame.error:
+        screen = pygame.display.set_mode((common.WIDTH, common.HEIGHT))
+    pygame.display.set_caption("Game Hub")
+    return screen
+
+
+class App:
+    """Main application managing the lobby, setup screen, active game, and settings."""
+
+    def __init__(self, screen=None):
+        if not pygame.get_init():
+            pygame.init()
+        if not pygame.font.get_init():
+            pygame.font.init()
+        sounds.init()
+
+        # Load and apply saved user preferences before building the UI.
+        settings.load()
+        common.set_theme(settings.get("theme"))
+        motion.set_reduced(settings.get("reduced_motion"))
+        sounds._muted = bool(settings.get("muted"))
+        self._last_muted = sounds.is_muted()
+        lobby.clear_ui_cache()
+
+        self.screen = _create_window() if screen is None else screen
+
+        self.running = True
+        self.state = "menu"  # "menu", "setup", or "game"
+        self.status_message = ""
+
+        # Currently chosen game on the setup screen.
+        self.selected_title = ""
+        self.selected_module = None
+        self.selected_module_name = "tictactoe"
+        self.has_difficulty = True
+        self.setup_step = "mode"  # "mode" or "difficulty"
+
+        # Active game instance when state == "game".
+        self.game = None
+
+        # Top-bar icon-and-label controls shared across menu and setup screens.
+        self.theme_button = common.Button((806, 20, 128, 40), "Midnight", font_size=15)
+        self.motion_button = common.Button((946, 20, 146, 40), "Motion: ON", font_size=15)
+        self.mute_button = common.Button((1104, 20, 144, 40), "Sound: ON", font_size=15)
+        self._topbar_buttons = [self.theme_button, self.motion_button, self.mute_button]
+
+        # Setup screen buttons kept as direct attributes for tests and external callers.
+        self.btn_2p = common.Button((626, 272, 482, 104), "2 Players", font_size=22)
+        self.btn_ai = common.Button((626, 396, 482, 104), "vs AI", font_size=22)
+        self.btn_easy = common.Button((626, 272, 482, 104), "Easy", font_size=22)
+        self.btn_hard = common.Button((626, 396, 482, 104), "Hard", font_size=22)
+        self.btn_back = common.Button((626, 540, 156, 48), "Back", font_size=17)
+
+        # Build lobby and setup views and expose game_buttons on App.
+        self.lobby = lobby.LobbyView(GAMES, self._topbar_buttons)
+        self.lobby.refresh_recent(settings.get("recent"))
+        self.game_buttons = self.lobby.game_buttons
+
+        self.setup_view = lobby.SetupView(
+            self.btn_2p,
+            self.btn_ai,
+            self.btn_easy,
+            self.btn_hard,
+            self.btn_back,
+            self._topbar_buttons,
+        )
+
+        # Ambient background lights and short screen-fade transition.
+        self.ambient = motion.Ambient((common.WIDTH, common.HEIGHT))
+        self.transition = motion.Transition(duration=0.22)
+        self._transition_snapshot = None
+        self._transition_stepped = False
+        self._sync_topbar_labels()
+
+    def _sync_topbar_labels(self):
+        """Keep top-bar button labels aligned with current theme, motion, and sound."""
+        theme_label = theme.THEME_NAMES.get(common.CURRENT_THEME, "Midnight")
+        if common.CURRENT_THEME == "contrast":
+            theme_label = "Contrast"
+        self.theme_button.text = theme_label
+        self.motion_button.text = "Motion: OFF" if motion.is_reduced() else "Motion: ON"
+        self.mute_button.text = "Sound: OFF" if sounds.is_muted() else "Sound: ON"
+
+    def _begin_transition(self):
+        """Start a short fade transition while letting state change immediately.
+
+        Snapshotting the outgoing frame lets real 60 FPS playback fade smoothly
+        through motion.Transition while immediate state updates keep click-only
+        tests (like tests/test_app.py) working without extra update() calls.
+        """
+        if motion.is_reduced():
+            self._transition_snapshot = None
+            self._transition_stepped = False
+            self.transition.start(None)
+            return
+
+        self._transition_snapshot = self.screen.copy()
+        self._transition_stepped = False
+
+        def on_middle():
+            self._transition_snapshot = None
+
+        self.transition.start(on_middle)
+
+    def _toggle_theme(self):
+        """Switch between Midnight and High contrast themes and save."""
+        next_theme = "contrast" if common.CURRENT_THEME == "midnight" else "midnight"
+        common.set_theme(next_theme)
+        settings.set("theme", next_theme)
+        lobby.clear_ui_cache()
+        self._sync_topbar_labels()
+
+    def _toggle_motion(self):
+        """Toggle reduced-motion mode and save."""
+        next_reduced = not motion.is_reduced()
+        motion.set_reduced(next_reduced)
+        settings.set("reduced_motion", next_reduced)
+        self._sync_topbar_labels()
+
+    def _toggle_mute(self):
+        """Toggle sound mute and save."""
+        new_muted = sounds.toggle_mute()
+        self._last_muted = new_muted
+        settings.set("muted", new_muted)
+        self._sync_topbar_labels()
+
+    def _handle_topbar_action(self, button):
+        """Run the action for one of the three top-bar control buttons."""
+        if button is self.theme_button:
+            self._toggle_theme()
+            sounds.play("click")
+        elif button is self.motion_button:
+            self._toggle_motion()
+            sounds.play("click")
+        elif button is self.mute_button:
+            self._toggle_mute()
+            sounds.play("click")
+
+    def _open_setup(self, title, module_name):
+        """Import the chosen game module and open its mode setup screen."""
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            self.status_message = f"{title} is not available yet."
+            return
+
+        self._begin_transition()
+        self.status_message = ""
+        self.selected_module = module
+        self.selected_module_name = module_name
+        self.selected_title = getattr(module.Game, "TITLE", title)
+        self.has_difficulty = bool(getattr(module.Game, "HAS_DIFFICULTY", True))
+        self.setup_step = "mode"
+        self.setup_view.sync_step("mode")
+        self.state = "setup"
+
+    def _start_game(self, mode, difficulty):
+        """Create the game object, record it as recently played, and enter gameplay."""
+        self._begin_transition()
+        self.game = self.selected_module.Game(mode, difficulty)
+        self.state = "game"
+        recent = settings.add_recent(self.selected_module_name)
+        self.lobby.refresh_recent(recent)
+
+    def _leave_game(self):
+        """Close the active game safely and return to the lobby."""
+        self._begin_transition()
+        if self.game is not None:
+            self.game.close()
+            self.game = None
+        self.state = "menu"
+        self.lobby.refresh_recent(settings.get("recent"))
+        self.lobby.restart_entrance()
+
+    def _return_to_menu(self):
+        """Leave the setup screen back to the lobby."""
+        self._begin_transition()
+        self.state = "menu"
+        self.lobby.restart_entrance()
+
+    def close(self):
+        """Clean up the active game when the window closes."""
+        if self.game is not None:
+            self.game.close()
+            self.game = None
+
+    def handle_event(self, event):
+        """Process one pygame event for the current screen."""
+        if event.type == pygame.QUIT:
+            self.close()
+            self.running = False
+            return
+
+        if self.state == "game":
+            self.game.handle_event(event)
+            # Persist mute if toggled from inside the game panel or via M key.
+            if sounds.is_muted() != self._last_muted:
+                self._last_muted = sounds.is_muted()
+                settings.set("muted", self._last_muted)
+            if self.game.want_menu:
+                self._leave_game()
+            return
+
+        if self.state == "menu":
+            action = self.lobby.handle_event(event)
+            if action is None:
+                return
+            kind, target = action
+            if kind == "topbar":
+                self._handle_topbar_action(target)
+            elif kind == "open":
+                sounds.play("click")
+                title = self.lobby.title_by_mod.get(target, target)
+                self._open_setup(title, target)
+            return
+
+        if self.state == "setup":
+            action = self.setup_view.handle_event(event, self.setup_step)
+            if action is None:
+                return
+            kind, target = action
+            if kind == "topbar":
+                self._handle_topbar_action(target)
+            elif kind == "2p":
+                sounds.play("click")
+                self._start_game(common.MODE_2P, common.EASY)
+            elif kind == "ai":
+                sounds.play("click")
+                if self.has_difficulty:
+                    self.setup_step = "difficulty"
+                    self.setup_view.sync_step("difficulty")
+                else:
+                    self._start_game(common.MODE_AI, common.EASY)
+            elif kind == "easy":
+                sounds.play("click")
+                self._start_game(common.MODE_AI, common.EASY)
+            elif kind == "hard":
+                sounds.play("click")
+                self._start_game(common.MODE_AI, common.HARD)
+            elif kind == "back":
+                sounds.play("click")
+                if self.setup_step == "difficulty":
+                    self.setup_step = "mode"
+                    self.setup_view.sync_step("mode")
+                else:
+                    self._return_to_menu()
+
+    def update(self, dt):
+        """Update transitions, ambient lights, lobby/setup motion, or active game."""
+        dt = min(max(0.0, dt), 0.05)
+
+        if self.transition.active:
+            self._transition_stepped = True
+            self.transition.update(dt)
+
+        if self.state == "game" and self.game is not None:
+            self.game.update(dt)
+            if self.game.want_menu:
+                self._leave_game()
+            return
+
+        self.ambient.update(dt)
+        mouse_pos = pygame.mouse.get_pos()
+        if self.state == "menu":
+            self.lobby.update(dt, mouse_pos)
+        elif self.state == "setup":
+            self.setup_view.update(dt, mouse_pos, self.setup_step)
+
+    def draw(self):
+        """Draw the current screen and any active transition fade onto self.screen."""
+        self._sync_topbar_labels()
+
+        # During the fade-out half of a real transition, show the outgoing snapshot.
+        if self.transition.active and self._transition_stepped and self._transition_snapshot is not None:
+            self.screen.blit(self._transition_snapshot, (0, 0))
+            self.transition.draw(self.screen)
+            return
+
+        if self.state == "game" and self.game is not None:
+            self.game.draw(self.screen)
+        else:
+            self.screen.fill(common.BG)
+            self.ambient.draw(self.screen)
+            mouse_pos = pygame.mouse.get_pos()
+            lobby.draw_top_bar(
+                self.screen,
+                self.theme_button,
+                self.motion_button,
+                self.mute_button,
+                mouse_pos,
+            )
+            if self.state == "menu":
+                self.lobby.draw(self.screen, mouse_pos, status_message=self.status_message)
+            elif self.state == "setup":
+                self.setup_view.draw(
+                    self.screen,
+                    self.selected_title,
+                    self.selected_module_name,
+                    self.setup_step,
+                    self.has_difficulty,
+                    mouse_pos,
+                )
+
+        if self.transition.active and self._transition_stepped:
+            self.transition.draw(self.screen)
+
+    def run(self):
+        """Run the main event, update, and render loop."""
+        clock = pygame.time.Clock()
+        try:
+            while self.running:
+                dt = min(clock.tick(common.FPS) / 1000.0, 0.05)
+                for event in pygame.event.get():
+                    self.handle_event(event)
+                if not self.running:
+                    break
+                self.update(dt)
+                self.draw()
+                pygame.display.flip()
+        finally:
+            self.close()
+            pygame.quit()
+
+
+if __name__ == "__main__":
+    app = App()
+    app.run()
