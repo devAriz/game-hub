@@ -43,5 +43,5 @@ Run the tests with `.venv\Scripts\python -m unittest discover -s tests -t .`
 
 ```powershell
 .venv\Scripts\python -m pip install pyinstaller
-.venv\Scripts\python -m PyInstaller --onefile --windowed --name GameHub --hidden-import tictactoe --hidden-import draughts --hidden-import chess_game --hidden-import rps --hidden-import connect_four --hidden-import snakes_ladders main.py
+.venv\Scripts\python -m PyInstaller --onefile --windowed --name GameHub --icon gamehub.ico --add-data "gamehub.ico;." --hidden-import tictactoe --hidden-import draughts --hidden-import chess_game --hidden-import rps --hidden-import connect_four --hidden-import snakes_ladders main.py
 ```

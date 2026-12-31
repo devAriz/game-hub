@@ -27,6 +27,7 @@ GAMES = [
 
 
 WINDOW_SIZE = (1280, 720)
+ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gamehub.ico")   # also inside the exe
 MIN_WINDOW = 300                 # ignore sizes too small to draw (such as a minimised window)
 
 
@@ -43,6 +44,26 @@ def _use_real_pixels():
         ctypes.windll.user32.SetProcessDPIAware()                                 # older Windows
 
 
+def _set_app_id():
+    """Give the taskbar our own identity, so it shows our icon and not Python's."""
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("devAriz.GameHub")
+
+
+def _set_window_icon():
+    """Load gamehub.ico at the sizes Windows wants and use it for the window and taskbar."""
+    window = pygame.display.get_wm_info().get("window")
+    if sys.platform != "win32" or not window:       # the invisible test display has no window
+        return
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = ctypes.c_void_p
+    for kind, metric in ((0, 49), (1, 11)):         # small icon (title bar), big icon (taskbar)
+        size = user32.GetSystemMetrics(metric)
+        icon = user32.LoadImageW(None, ICON_PATH, 1, size, size, 0x10)     # 1 = icon, 0x10 = from a file
+        if icon:
+            user32.SendMessageW(ctypes.c_void_p(window), 0x80, kind, ctypes.c_void_p(icon))    # WM_SETICON
+
+
 def _create_window(fullscreen=True):
     """Open a borderless window that fills the screen, or a normal resizable window."""
     if os.environ.get("SDL_VIDEODRIVER") == "dummy":
@@ -56,6 +77,7 @@ def _create_window(fullscreen=True):
     if screen is None:
         screen = pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
     pygame.display.set_caption("Game Hub")
+    _set_window_icon()
     return screen
 
 
@@ -64,6 +86,7 @@ class App:
 
     def __init__(self, screen=None):
         _use_real_pixels()
+        _set_app_id()
         if not pygame.get_init():
             pygame.init()
         if not pygame.font.get_init():
