@@ -129,6 +129,7 @@ def choose_ai_move(history, rng=None, random_chance=AI_RANDOM_CHANCE):
 
 import effects
 import motion
+import view
 
 # Two-player keyboard controls.
 P1_KEYS = {
@@ -146,9 +147,20 @@ P2_KEYS = {
 SHAKE_DURATION = 0.75
 REVEAL_DURATION = 1.10
 
-# Caches for supersampled hands and the duel stage backdrop (rebuilt per theme).
+# Caches for supersampled hands and the duel stage backdrop (rebuilt per theme/size).
 _HAND_CACHE = {}
 _STAGE_CACHE = {}
+_CACHE_VIEW = None
+
+
+def _sync_cache_scale():
+    """Drop cached pictures when the window size or scale changes so memory stays bounded."""
+    global _CACHE_VIEW
+    current_view = (view.size, view.scale)
+    if _CACHE_VIEW != current_view:
+        _HAND_CACHE.clear()
+        _STAGE_CACHE.clear()
+        _CACHE_VIEW = current_view
 
 
 def _rps_palette():
@@ -279,7 +291,7 @@ def _draw_shaded_polygon(surface, points, hi_col, mid_col, lo_col, outline_col, 
 
 
 def _render_hand_surface(choice, cuff_rgb, facing, out_size):
-    """Render one 2x supersampled sculpted hand with cuff, shading, and drop shadow."""
+    """Render one 2x supersampled sculpted hand (out_size in pixels) with cuff, shading, and drop shadow."""
     pal = _rps_palette()
     big = out_size * 2
     work = pygame.Surface((big, big), pygame.SRCALPHA)
@@ -437,12 +449,17 @@ def _render_hand_surface(choice, cuff_rgb, facing, out_size):
 
 
 def draw_hand(surface, choice, center, scale=1.0, cuff_colour=None, facing="up", angle=0.0, alpha=255):
-    """Draw a supersampled, shaded Rock, Paper, or Scissors hand centered at center."""
+    """Draw a supersampled, shaded Rock, Paper, or Scissors hand centered at a design point."""
+    _sync_cache_scale()
     cuff = common.ACCENT if cuff_colour is None else cuff_colour
     cuff_rgb = (int(cuff[0]), int(cuff[1]), int(cuff[2]))
-    target_size = max(24, int(round(112 * scale)))
-    # Render into a small bucketed cache size so smooth scale animations never rebuild art.
-    cache_size = 148 if target_size > 108 else 96
+    design_size = max(24, int(round(112 * scale)))
+    target_size = max(view.u(24), int(round(112 * scale * view.scale)))
+    # Render into a small bucketed pixel cache size so smooth scale animations never rebuild art.
+    # Large enough for the biggest lunge (112 * 1.38), so a hand is only ever reduced.
+    # At the original window size it keeps its original 148 pixels.
+    large = 148 if view.scale == 1 else 155
+    cache_size = view.u(large) if design_size > 108 else view.u(96)
 
     key = (common.CURRENT_THEME, choice, cuff_rgb, facing, cache_size)
     sprite = _HAND_CACHE.get(key)
@@ -461,11 +478,12 @@ def draw_hand(surface, choice, center, scale=1.0, cuff_colour=None, facing="up",
         rendered = rendered.copy()
         rendered.set_alpha(max(0, min(255, int(alpha))))
 
-    surface.blit(rendered, rendered.get_rect(center=(int(round(center[0])), int(round(center[1])))))
+    surface.blit(rendered, rendered.get_rect(center=view.at(center)))
 
 
 def _get_stage_surface(size):
-    """Build and cache the atmospheric duel stage card for the active theme."""
+    """Build and cache the atmospheric duel stage card at pixel size for the active theme."""
+    _sync_cache_scale()
     key = (common.CURRENT_THEME, size, common.P1_COLOUR, common.P2_COLOUR)
     cached = _STAGE_CACHE.get(key)
     if cached is not None:
@@ -473,21 +491,26 @@ def _get_stage_surface(size):
 
     pal = _rps_palette()
     w, h = size
-    stage = effects.vertical_gradient((w, h), pal["stage_top"], pal["stage_bot"], radius=14).copy()
+    radius = view.u(14)
+    stage = effects.vertical_gradient((w, h), pal["stage_top"], pal["stage_bot"], radius=radius).copy()
 
     # Subtle opposing player corner atmosphere (very calm, low alpha).
     if common.CURRENT_THEME != "contrast":
-        left_glow = effects.glow(120, common.P1_COLOUR, alpha=28)
-        right_glow = effects.glow(120, common.P2_COLOUR, alpha=28)
-        stage.blit(left_glow, left_glow.get_rect(center=(95, h // 2 + 8)))
-        stage.blit(right_glow, right_glow.get_rect(center=(w - 95, h // 2 + 8)))
+        glow_r = view.u(120)
+        glow_x = view.u(95)
+        glow_y = h // 2 + view.u(8)
+        left_glow = effects.glow(glow_r, common.P1_COLOUR, alpha=28)
+        right_glow = effects.glow(glow_r, common.P2_COLOUR, alpha=28)
+        stage.blit(left_glow, left_glow.get_rect(center=(glow_x, glow_y)))
+        stage.blit(right_glow, right_glow.get_rect(center=(w - glow_x, glow_y)))
 
     # Quiet arena floor line (center divider drawn per phase so reveal impact stays uncluttered).
-    floor_y = h - 32
-    pygame.draw.line(stage, (*pal["stage_line"], 120), (24, floor_y), (w - 24, floor_y), 1)
+    floor_y = h - view.u(32)
+    floor_pad = view.u(24)
+    pygame.draw.line(stage, (*pal["stage_line"], 120), (floor_pad, floor_y), (w - floor_pad, floor_y), view.u(1))
 
-    border_w = 2 if common.CURRENT_THEME == "contrast" else 1
-    pygame.draw.rect(stage, common.BORDER, (0, 0, w, h), width=border_w, border_radius=14)
+    border_w = view.u(2 if common.CURRENT_THEME == "contrast" else 1)
+    pygame.draw.rect(stage, common.BORDER, (0, 0, w, h), width=border_w, border_radius=radius)
     _STAGE_CACHE[key] = stage
     return stage
 
@@ -615,7 +638,7 @@ class Game(common.BaseGame):
     def update_game(self, dt):
         """Advance card hovers, shake countdown, and post-round reveal timer."""
         if self.mode == common.MODE_AI:
-            mouse_pos = pygame.mouse.get_pos()
+            mouse_pos = view.mouse()
             for choice, rect in self.choice_cards.items():
                 active = self.phase == "choosing" and not self.over and rect.collidepoint(mouse_pos)
                 self._card_hovers[choice].update(dt, active)
@@ -648,10 +671,11 @@ class Game(common.BaseGame):
         top = common.PANEL.top + 22
 
         # Twin overlapping player discs symbolizing simultaneous play.
-        p1_tok = effects.disc(11, common.P1_COLOUR, rings=False)
-        p2_tok = effects.disc(11, common.P2_COLOUR, rings=False)
-        surface.blit(p1_tok, p1_tok.get_rect(center=(left + 11, top + 20)))
-        surface.blit(p2_tok, p2_tok.get_rect(center=(left + 22, top + 30)))
+        tok_r = view.u(11)
+        p1_tok = effects.disc(tok_r, common.P1_COLOUR, rings=False)
+        p2_tok = effects.disc(tok_r, common.P2_COLOUR, rings=False)
+        surface.blit(p1_tok, p1_tok.get_rect(center=view.at((left + 11, top + 20))))
+        surface.blit(p2_tok, p2_tok.get_rect(center=view.at((left + 22, top + 30))))
 
         text_x = left + 44
         common.draw_text(surface, "SIMULTANEOUS", 14, common.MUTED, topleft=(text_x, top + 1), bold=True)
@@ -674,20 +698,25 @@ class Game(common.BaseGame):
     def _draw_score_bar(self, surface):
         """Draw the Best-of-5 round score (0-3) with dimensional progress pips."""
         bar = pygame.Rect(common.BOARD_AREA.left + 18, 102, 564, 70)
-        pygame.draw.rect(surface, common.BG, bar, border_radius=12)
-        border_w = 2 if common.CURRENT_THEME == "contrast" else 1
-        pygame.draw.rect(surface, common.BORDER, bar, width=border_w, border_radius=12)
+        bar_px = view.rect(bar)
+        bar_radius = view.u(12)
+        pygame.draw.rect(surface, common.BG, bar_px, border_radius=bar_radius)
+        border_w = view.u(2 if common.CURRENT_THEME == "contrast" else 1)
+        pygame.draw.rect(surface, common.BORDER, bar_px, width=border_w, border_radius=bar_radius)
+
+        pip_r = view.u(9)
+        pip_w = view.u(2)
 
         # Left side: Player 1 name, 3 round-win pips, and numeric score.
         common.draw_text(surface, self.names[0], 16, common.P1_COLOUR, topleft=(bar.left + 18, bar.top + 8), bold=True)
         for i in range(WINS_NEEDED):
-            dot_center = (bar.left + 30 + i * 28, bar.top + 48)
+            dot_center = view.at((bar.left + 30 + i * 28, bar.top + 48))
             if i < self.round_scores[0]:
-                pip = effects.disc(9, common.P1_COLOUR, rings=False)
+                pip = effects.disc(pip_r, common.P1_COLOUR, rings=False)
                 surface.blit(pip, pip.get_rect(center=dot_center))
             else:
-                pygame.draw.aacircle(surface, common.SURFACE_LIGHT, dot_center, 9)
-                pygame.draw.aacircle(surface, common.BORDER, dot_center, 9, width=2)
+                pygame.draw.aacircle(surface, common.SURFACE_LIGHT, dot_center, pip_r)
+                pygame.draw.aacircle(surface, common.BORDER, dot_center, pip_r, width=pip_w)
         common.draw_text(surface, str(self.round_scores[0]), 28, common.P1_COLOUR, center=(bar.left + 150, bar.centery), bold=True, display=True)
 
         # Center: Best-of-5 label and round number (all >= 14 px).
@@ -695,17 +724,16 @@ class Game(common.BaseGame):
         common.draw_text(surface, f"Round {self.round_number}", 19, common.TEXT, center=(bar.centerx, bar.top + 46), bold=True, display=True)
 
         # Right side: Player 2 / Computer name, 3 round-win pips, and numeric score.
-        name_font = common.get_font(16, bold=True)
-        name_w = name_font.size(self.names[1])[0]
+        name_w = common.text_width(self.names[1], 16, bold=True)
         common.draw_text(surface, self.names[1], 16, common.P2_COLOUR, topleft=(bar.right - 18 - name_w, bar.top + 8), bold=True)
         for i in range(WINS_NEEDED):
-            dot_center = (bar.right - 30 - i * 28, bar.top + 48)
+            dot_center = view.at((bar.right - 30 - i * 28, bar.top + 48))
             if i < self.round_scores[1]:
-                pip = effects.disc(9, common.P2_COLOUR, rings=False)
+                pip = effects.disc(pip_r, common.P2_COLOUR, rings=False)
                 surface.blit(pip, pip.get_rect(center=dot_center))
             else:
-                pygame.draw.aacircle(surface, common.SURFACE_LIGHT, dot_center, 9)
-                pygame.draw.aacircle(surface, common.BORDER, dot_center, 9, width=2)
+                pygame.draw.aacircle(surface, common.SURFACE_LIGHT, dot_center, pip_r)
+                pygame.draw.aacircle(surface, common.BORDER, dot_center, pip_r, width=pip_w)
         common.draw_text(surface, str(self.round_scores[1]), 28, common.P2_COLOUR, center=(bar.right - 150, bar.centery), bold=True, display=True)
 
     def _draw_ready_badge(self, surface, pal, center, is_ready, waiting_label="Choosing..."):
@@ -713,15 +741,22 @@ class Game(common.BaseGame):
         cx, cy = center
         pill = pygame.Rect(0, 0, 152, 44)
         pill.center = (cx, cy)
+        pill_px = view.rect(pill)
+        pill_radius = view.u(22)
+        border_w = view.u(2)
         if is_ready:
-            pygame.draw.rect(surface, pal["ready_bg"], pill, border_radius=22)
-            pygame.draw.rect(surface, common.SUCCESS, pill, width=2, border_radius=22)
-            check_pts = [(pill.left + 24, cy), (pill.left + 32, cy + 8), (pill.left + 46, cy - 8)]
-            pygame.draw.lines(surface, common.SUCCESS, False, check_pts, 3)
+            pygame.draw.rect(surface, pal["ready_bg"], pill_px, border_radius=pill_radius)
+            pygame.draw.rect(surface, common.SUCCESS, pill_px, width=border_w, border_radius=pill_radius)
+            check_pts = [
+                view.at((pill.left + 24, cy)),
+                view.at((pill.left + 32, cy + 8)),
+                view.at((pill.left + 46, cy - 8)),
+            ]
+            pygame.draw.lines(surface, common.SUCCESS, False, check_pts, view.u(3))
             common.draw_text(surface, "Ready", 18, common.SUCCESS, center=(cx + 14, cy), bold=True)
         else:
-            pygame.draw.rect(surface, common.SURFACE_LIGHT, pill, border_radius=22)
-            pygame.draw.rect(surface, common.BORDER, pill, width=2, border_radius=22)
+            pygame.draw.rect(surface, common.SURFACE_LIGHT, pill_px, border_radius=pill_radius)
+            pygame.draw.rect(surface, common.BORDER, pill_px, width=border_w, border_radius=pill_radius)
             common.draw_text(surface, waiting_label, 16, common.MUTED, center=(cx, cy), bold=True)
 
     def _draw_impact_burst(self, surface, center, colour, progress):
@@ -729,42 +764,45 @@ class Game(common.BaseGame):
         if motion.is_reduced() or progress >= 1.0:
             return
         cx, cy = center
+        center_px = view.at(center)
         eased = motion.ease_out(progress)
         fade = max(0.0, 1.0 - progress)
 
         glow_alpha = int(round((105 * fade) / 20.0)) * 20
         if glow_alpha >= 20:
             glow_rad = max(24, int(round((30 + 34 * eased) / 12.0)) * 12)
-            halo = effects.glow(glow_rad, colour, alpha=glow_alpha)
-            surface.blit(halo, halo.get_rect(center=center))
+            halo = effects.glow(view.u(glow_rad), colour, alpha=glow_alpha)
+            surface.blit(halo, halo.get_rect(center=center_px))
 
-        ring_r = int(14 + 36 * eased)
+        ring_r = view.u(int(14 + 36 * eased))
         ring_col = effects.mix(common.BG, colour, fade)
-        pygame.draw.aacircle(surface, ring_col, center, ring_r, width=2)
+        pygame.draw.aacircle(surface, ring_col, center_px, ring_r, width=view.u(2))
 
         # Diagonal clash streaks radiating outward from the impact point.
         inner_r = 12 + 22 * eased
         outer_r = inner_r + 16 * fade
+        streak_w = view.u(3)
         for deg in (22, 56, 124, 158, 202, 236, 304, 338):
             ang = math.radians(deg)
-            p1 = (cx + math.cos(ang) * inner_r, cy + math.sin(ang) * inner_r)
-            p2 = (cx + math.cos(ang) * outer_r, cy + math.sin(ang) * outer_r)
-            effects.rounded_line(surface, (*colour, int(215 * fade)), p1, p2, 3)
+            p1 = view.pt((cx + math.cos(ang) * inner_r, cy + math.sin(ang) * inner_r))
+            p2 = view.pt((cx + math.cos(ang) * outer_r, cy + math.sin(ang) * outer_r))
+            effects.rounded_line(surface, (*colour, int(215 * fade)), p1, p2, streak_w)
 
     def _draw_arena(self, surface, pal):
         """Draw the unified duel stage with two large hands facing each other."""
         stage = pygame.Rect(common.BOARD_AREA.left + 18, 182, 564, 184)
-        surface.blit(_get_stage_surface(stage.size), stage.topleft)
+        stage_px = view.rect(stage)
+        surface.blit(_get_stage_surface(stage_px.size), stage_px.topleft)
 
         # Side nameplates anchored cleanly at top-left and top-right of the stage.
-        p1_dot = effects.disc(5, common.P1_COLOUR, rings=False)
-        surface.blit(p1_dot, p1_dot.get_rect(center=(stage.left + 22, stage.top + 20)))
+        dot_r = view.u(5)
+        p1_dot = effects.disc(dot_r, common.P1_COLOUR, rings=False)
+        surface.blit(p1_dot, p1_dot.get_rect(center=view.at((stage.left + 22, stage.top + 20))))
         common.draw_text(surface, self.names[0], 15, common.P1_COLOUR, topleft=(stage.left + 34, stage.top + 10), bold=True)
 
-        p2_font = common.get_font(15, bold=True)
-        p2_w = p2_font.size(self.names[1])[0]
-        p2_dot = effects.disc(5, common.P2_COLOUR, rings=False)
-        surface.blit(p2_dot, p2_dot.get_rect(center=(stage.right - 22, stage.top + 20)))
+        p2_w = common.text_width(self.names[1], 15, bold=True)
+        p2_dot = effects.disc(dot_r, common.P2_COLOUR, rings=False)
+        surface.blit(p2_dot, p2_dot.get_rect(center=view.at((stage.right - 22, stage.top + 20))))
         common.draw_text(surface, self.names[1], 15, common.P2_COLOUR, topleft=(stage.right - 34 - p2_w, stage.top + 10), bold=True)
 
         left_anchor = (stage.left + 146, stage.centery + 4)
@@ -772,7 +810,13 @@ class Game(common.BaseGame):
         vs_center = (stage.centerx, stage.centery + 2)
 
         if self.phase == "choosing":
-            pygame.draw.line(surface, pal["stage_line"], (stage.centerx, stage.top + 22), (stage.centerx, stage.bottom - 36), 1)
+            pygame.draw.line(
+                surface,
+                pal["stage_line"],
+                view.at((stage.centerx, stage.top + 22)),
+                view.at((stage.centerx, stage.bottom - 36)),
+                view.u(1),
+            )
             if self.mode == common.MODE_AI:
                 self._draw_ready_badge(surface, pal, left_anchor, False, waiting_label="Pick below")
                 self._draw_ready_badge(surface, pal, right_anchor, True)
@@ -781,12 +825,20 @@ class Game(common.BaseGame):
                 self._draw_ready_badge(surface, pal, left_anchor, self.p1_choice is not None)
                 self._draw_ready_badge(surface, pal, right_anchor, self.p2_choice is not None)
 
-            pygame.draw.aacircle(surface, common.SURFACE_LIGHT, vs_center, 22)
-            pygame.draw.aacircle(surface, common.BORDER, vs_center, 22, width=2)
+            vs_px = view.at(vs_center)
+            vs_r = view.u(22)
+            pygame.draw.aacircle(surface, common.SURFACE_LIGHT, vs_px, vs_r)
+            pygame.draw.aacircle(surface, common.BORDER, vs_px, vs_r, width=view.u(2))
             common.draw_text(surface, "VS", 15, common.TEXT, center=vs_center, bold=True, display=True)
 
         elif self.phase == "shaking":
-            pygame.draw.line(surface, pal["stage_line"], (stage.centerx, stage.top + 22), (stage.centerx, stage.bottom - 36), 1)
+            pygame.draw.line(
+                surface,
+                pal["stage_line"],
+                view.at((stage.centerx, stage.top + 22)),
+                view.at((stage.centerx, stage.bottom - 36)),
+                view.u(1),
+            )
             # Two large fists facing each other that shake rhythmically on the 3-count.
             progress = min(1.0, self.anim_timer / SHAKE_DURATION)
             if motion.is_reduced():
@@ -817,8 +869,10 @@ class Game(common.BaseGame):
             )
 
             # Subtle central beat emblem during the countdown.
-            pygame.draw.aacircle(surface, common.SURFACE_LIGHT, vs_center, 20)
-            pygame.draw.aacircle(surface, pal["accent"], vs_center, 20, width=2)
+            vs_px = view.at(vs_center)
+            vs_r = view.u(20)
+            pygame.draw.aacircle(surface, common.SURFACE_LIGHT, vs_px, vs_r)
+            pygame.draw.aacircle(surface, pal["accent"], vs_px, vs_r, width=view.u(2))
             common.draw_text(surface, "VS", 14, common.TEXT, center=vs_center, bold=True, display=True)
 
         else:
@@ -843,8 +897,9 @@ class Game(common.BaseGame):
                 l_angle = 5.0 * eased
                 r_angle = -8.0 * eased
                 r_alpha = int(255 - 85 * eased)
-                win_glow = effects.glow(84, common.P1_COLOUR, alpha=int(round((64 * eased) / 16.0)) * 16)
-                surface.blit(win_glow, win_glow.get_rect(center=(int(left_anchor[0] + l_dx), int(left_anchor[1]))))
+                win_glow = effects.glow(view.u(84), common.P1_COLOUR, alpha=int(round((64 * eased) / 16.0)) * 16)
+                gx, gy = view.pt((left_anchor[0] + l_dx, left_anchor[1]))
+                surface.blit(win_glow, win_glow.get_rect(center=(int(gx), int(gy))))
                 self._draw_impact_burst(surface, (stage.centerx + 16, stage.centery), common.P1_COLOUR, impact_t)
             elif self.last_round_winner == 1:
                 l_dx = -26.0 * eased
@@ -854,8 +909,9 @@ class Game(common.BaseGame):
                 l_angle = 8.0 * eased
                 r_angle = -5.0 * eased
                 l_alpha = int(255 - 85 * eased)
-                win_glow = effects.glow(84, common.P2_COLOUR, alpha=int(round((64 * eased) / 16.0)) * 16)
-                surface.blit(win_glow, win_glow.get_rect(center=(int(right_anchor[0] + r_dx), int(right_anchor[1]))))
+                win_glow = effects.glow(view.u(84), common.P2_COLOUR, alpha=int(round((64 * eased) / 16.0)) * 16)
+                gx, gy = view.pt((right_anchor[0] + r_dx, right_anchor[1]))
+                surface.blit(win_glow, win_glow.get_rect(center=(int(gx), int(gy))))
                 self._draw_impact_burst(surface, (stage.centerx - 16, stage.centery), common.P2_COLOUR, impact_t)
             else:
                 # Draw: both hands clash briefly and rebound slightly apart.
@@ -880,24 +936,30 @@ class Game(common.BaseGame):
             r2 = common.draw_text(surface, LABELS[self.p2_choice], 15, p2_col, center=(stage.right - 132, label_y), bold=True)
             if self.last_round_winner == 0:
                 dx, dy = r1.right + 12, label_y
-                pygame.draw.polygon(surface, common.P1_COLOUR, [(dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy)])
+                pts = [view.at(p) for p in ((dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy))]
+                pygame.draw.polygon(surface, common.P1_COLOUR, pts)
             elif self.last_round_winner == 1:
                 dx, dy = r2.left - 12, label_y
-                pygame.draw.polygon(surface, common.P2_COLOUR, [(dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy)])
+                pts = [view.at(p) for p in ((dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy))]
+                pygame.draw.polygon(surface, common.P2_COLOUR, pts)
 
             # Subtle stage border highlight matching the round outcome.
+            stage_border_w = view.u(2)
+            stage_radius = view.u(14)
             if self.last_round_winner is not None:
                 win_col = common.PLAYER_COLOURS[self.last_round_winner]
-                pygame.draw.rect(surface, win_col, stage, width=2, border_radius=14)
+                pygame.draw.rect(surface, win_col, stage_px, width=stage_border_w, border_radius=stage_radius)
             else:
-                pygame.draw.rect(surface, common.WARNING, stage, width=2, border_radius=14)
+                pygame.draw.rect(surface, common.WARNING, stage_px, width=stage_border_w, border_radius=stage_radius)
 
     def _draw_result_banner(self, surface):
         """Draw the status/result strip right below the duel stage."""
         banner = pygame.Rect(common.BOARD_AREA.left + 18, 374, 564, 42)
-        pygame.draw.rect(surface, common.BG, banner, border_radius=10)
-        border_w = 2 if common.CURRENT_THEME == "contrast" else 1
-        pygame.draw.rect(surface, common.BORDER, banner, width=border_w, border_radius=10)
+        banner_px = view.rect(banner)
+        banner_radius = view.u(10)
+        pygame.draw.rect(surface, common.BG, banner_px, border_radius=banner_radius)
+        border_w = view.u(2 if common.CURRENT_THEME == "contrast" else 1)
+        pygame.draw.rect(surface, common.BORDER, banner_px, width=border_w, border_radius=banner_radius)
 
         if self.phase == "choosing":
             if self.mode == common.MODE_AI:
@@ -920,7 +982,8 @@ class Game(common.BaseGame):
 
     def _draw_choice_cards(self, surface, pal):
         """Draw the three tactile clickable hand cards used in vs AI mode."""
-        mouse_pos = pygame.mouse.get_pos()
+        mouse_pos = view.mouse()
+        card_radius = view.u(14)
         for choice in CHOICES:
             rect = self.choice_cards[choice]
             hovered = self.phase == "choosing" and not self.over and rect.collidepoint(mouse_pos)
@@ -944,7 +1007,7 @@ class Game(common.BaseGame):
                 border_w = 2 if common.CURRENT_THEME == "contrast" else 1
 
             effects.draw_card(surface, draw_rect, base_col, radius=14, elevation=2 if (hovered or selected) else 1)
-            pygame.draw.rect(surface, border_col, draw_rect, width=border_w, border_radius=14)
+            pygame.draw.rect(surface, border_col, view.rect(draw_rect), width=view.u(border_w), border_radius=card_radius)
 
             cuff = common.P1_COLOUR if (hovered or selected or self.phase == "choosing") else common.MUTED
             hand_alpha = 255 if (self.phase == "choosing" or selected) else 155
@@ -970,10 +1033,12 @@ class Game(common.BaseGame):
             (right_panel, "Player 2 Keys", common.P2_COLOUR, [("J", ROCK), ("K", PAPER), ("L", SCISSORS)]),
         ]
 
-        border_w = 2 if common.CURRENT_THEME == "contrast" else 1
+        border_w = view.u(2 if common.CURRENT_THEME == "contrast" else 1)
+        panel_radius = view.u(14)
+        key_radius = view.u(8)
         for panel, title, colour, items in specs:
             effects.draw_card(surface, panel, common.SURFACE, radius=14, elevation=1)
-            pygame.draw.rect(surface, common.BORDER, panel, width=border_w, border_radius=14)
+            pygame.draw.rect(surface, common.BORDER, view.rect(panel), width=border_w, border_radius=panel_radius)
             common.draw_text(surface, title, 16, colour, center=(panel.centerx, panel.top + 24), bold=True, display=True)
 
             col_w = (panel.width - 24) // 3
@@ -981,28 +1046,31 @@ class Game(common.BaseGame):
                 col_cx = panel.left + 12 + idx * col_w + col_w // 2
                 key_rect = pygame.Rect(0, 0, 48, 42)
                 key_rect.center = (col_cx, panel.top + 74)
+                key_px = view.rect(key_rect)
                 key_grad = effects.vertical_gradient(
-                    key_rect.size,
+                    key_px.size,
                     effects.lighter(common.SURFACE_LIGHT, 0.12),
                     effects.darker(common.SURFACE_LIGHT, 0.14),
-                    radius=8,
+                    radius=key_radius,
                 )
-                surface.blit(key_grad, key_rect.topleft)
+                surface.blit(key_grad, key_px.topleft)
                 key_border = colour if common.CURRENT_THEME == "contrast" else effects.mix(common.BORDER, colour, 0.65)
-                pygame.draw.rect(surface, key_border, key_rect, width=2 if common.CURRENT_THEME == "contrast" else 1, border_radius=8)
+                pygame.draw.rect(surface, key_border, key_px, width=border_w, border_radius=key_radius)
                 common.draw_text(surface, key_label, 19, common.TEXT, center=key_rect.center, bold=True, display=True)
                 common.draw_text(surface, LABELS[choice], 14, common.MUTED, center=(col_cx, panel.top + 118), bold=True)
 
     def _draw_history_strip(self, surface):
         """Draw the recent round history along the bottom of BOARD_AREA."""
         strip = pygame.Rect(common.BOARD_AREA.left + 18, 586, 564, 92)
-        pygame.draw.rect(surface, common.BG, strip, border_radius=12)
-        border_w = 2 if common.CURRENT_THEME == "contrast" else 1
-        pygame.draw.rect(surface, common.BORDER, strip, width=border_w, border_radius=12)
+        strip_px = view.rect(strip)
+        strip_radius = view.u(12)
+        pygame.draw.rect(surface, common.BG, strip_px, border_radius=strip_radius)
+        border_w = view.u(2 if common.CURRENT_THEME == "contrast" else 1)
+        pygame.draw.rect(surface, common.BORDER, strip_px, width=border_w, border_radius=strip_radius)
 
         common.draw_text(surface, "ROUND HISTORY", 14, common.MUTED, topleft=(strip.left + 14, strip.top + 8), bold=True)
         note = "Draws are replayed"
-        note_w = common.get_font(14).size(note)[0]
+        note_w = common.text_width(note, 14)
         common.draw_text(surface, note, 14, common.MUTED, topleft=(strip.right - 14 - note_w, strip.top + 8))
 
         if not self.round_history:
@@ -1016,6 +1084,8 @@ class Game(common.BaseGame):
         gap = 7
         start_x = strip.left + 14
         badge_y = strip.top + 34
+        badge_radius = view.u(8)
+        thin = view.u(1)
 
         p2_tag = "AI" if self.mode == common.MODE_AI else "P2"
         for idx, (r_num, p1_move, p2_move, winner) in enumerate(recent):
@@ -1030,8 +1100,9 @@ class Game(common.BaseGame):
                 accent = common.WARNING
                 tag = "Draw"
 
-            pygame.draw.rect(surface, common.SURFACE, rect, border_radius=8)
-            pygame.draw.rect(surface, accent, rect, width=1, border_radius=8)
+            rect_px = view.rect(rect)
+            pygame.draw.rect(surface, common.SURFACE, rect_px, border_radius=badge_radius)
+            pygame.draw.rect(surface, accent, rect_px, width=thin, border_radius=badge_radius)
             common.draw_text(surface, f"R{r_num} {tag}", 14, accent, center=(rect.centerx, rect.top + 14), bold=True)
             moves_text = f"{SHORT_LABELS[p1_move]} vs {SHORT_LABELS[p2_move]}"
             common.draw_text(surface, moves_text, 14, common.TEXT, center=(rect.centerx, rect.top + 34), bold=True)
