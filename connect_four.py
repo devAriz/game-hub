@@ -313,6 +313,7 @@ def choose_ai_move(board, ai_player, difficulty=common.HARD, stop=None):
 
 import effects
 import motion
+import view
 
 CELL_SIZE = 78
 DISC_RADIUS = 31
@@ -326,7 +327,7 @@ BOARD_RECT = pygame.Rect(
 )
 GHOST_Y = common.BOARD_AREA.top + 44      # 134
 
-# Falling disc physics constants (pixels and seconds).
+# Falling disc physics constants (design units and seconds).
 GRAVITY = 3800.0
 BOUNCE_FACTOR = 0.24
 MIN_BOUNCE_SPEED = 140.0
@@ -341,23 +342,35 @@ class Game(common.BaseGame):
     HAS_DIFFICULTY = True
 
     def __init__(self, mode, difficulty=common.EASY):
-        # Cached moulded board layers and ghost discs (rebuilt on theme change).
+        # Cached moulded board layers, overlays, and ghost discs (rebuilt on theme or size change).
         self._board_theme = None
+        self._board_size = None
         self.board_back = None
         self.board_front = None
         self._ghost_cache = {}
-        self._dim_veil = pygame.Surface(BOARD_RECT.size, pygame.SRCALPHA)
-        self._guide_surf = pygame.Surface((CELL_SIZE - 8, BOARD_RECT.height - 8), pygame.SRCALPHA)
+        self._dim_veil = None
+        self._guide_surf = None
         super().__init__(mode, difficulty)
 
     def _ensure_surfaces(self):
-        """Build or rebuild the moulded board front, recessed back, and ghost cache."""
-        if self._board_theme == common.CURRENT_THEME and self.board_front is not None:
+        """Build or rebuild the moulded board front, recessed back, overlays, and ghost cache."""
+        if (
+            self._board_theme == common.CURRENT_THEME
+            and self._board_size == view.size
+            and self.board_front is not None
+        ):
             return
         self._board_theme = common.CURRENT_THEME
+        self._board_size = view.size
         self._ghost_cache.clear()
+        board_px = view.rect(BOARD_RECT)
         self.board_back = self._build_board_back()
         self.board_front = self._build_board_front()
+        self._dim_veil = pygame.Surface(board_px.size, pygame.SRCALPHA)
+        self._guide_surf = pygame.Surface(
+            (view.u(CELL_SIZE - 8), view.u(BOARD_RECT.height - 8)),
+            pygame.SRCALPHA,
+        )
 
     def _board_palette(self):
         """Return theme-appropriate colours for the moulded Connect Four chassis."""
@@ -389,76 +402,94 @@ class Game(common.BaseGame):
     def _build_board_back(self):
         """Pre-render the dark hollow backing visible through empty board holes."""
         pal = self._board_palette()
-        back = pygame.Surface(BOARD_RECT.size, pygame.SRCALPHA)
+        board_px = view.rect(BOARD_RECT)
+        back = pygame.Surface(board_px.size, pygame.SRCALPHA)
         body = effects.vertical_gradient(
-            BOARD_RECT.size,
+            board_px.size,
             effects.lighter(pal["cavity"], 0.04),
             pal["cavity"],
-            radius=16,
+            radius=view.u(16),
         )
         back.blit(body, (0, 0))
 
         # Subtle hollow depressions behind every slot give empty cells depth.
+        outer_r = view.u(DISC_RADIUS + 1)
+        inner_r = view.u(DISC_RADIUS - 3)
+        inner_off = view.u(2)
+        inner = effects.lighter(pal["cavity"], 0.07)
         for r in range(ROWS):
             for c in range(COLS):
-                cx, cy = self.cell_center(r, c)
-                lx = cx - BOARD_RECT.left
-                ly = cy - BOARD_RECT.top
-                pygame.draw.circle(back, pal["cavity_shade"], (lx, ly), DISC_RADIUS + 1)
-                inner = effects.lighter(pal["cavity"], 0.07)
-                pygame.draw.circle(back, inner, (lx + 2, ly + 2), DISC_RADIUS - 3)
+                cx, cy = view.at(self.cell_center(r, c))
+                lx = cx - board_px.left
+                ly = cy - board_px.top
+                pygame.draw.circle(back, pal["cavity_shade"], (lx, ly), outer_r)
+                pygame.draw.circle(back, inner, (lx + inner_off, ly + inner_off), inner_r)
         return back
 
     def _build_board_front(self):
         """Pre-render the 2x supersampled moulded board face with deep bevelled holes."""
         pal = self._board_palette()
-        scale = 2
-        big_w = BOARD_RECT.width * scale
-        big_h = BOARD_RECT.height * scale
-        rad = 16 * scale
+        board_px = view.rect(BOARD_RECT)
+        scale = 2 * view.scale
+        big_w = board_px.width * 2
+        big_h = board_px.height * 2
+        rad = view.u(16) * 2
 
         front = pygame.Surface((big_w, big_h), pygame.SRCALPHA)
         grad = effects.vertical_gradient((big_w, big_h), pal["face_top"], pal["face_bot"], radius=rad)
         front.blit(grad, (0, 0))
 
         # Subtle vertical ribbing between columns adds tactile moulded detail.
+        rib_pad = int(round(14 * scale))
+        rib_off = view.u(1)
+        rib_w = view.u(2)
         for col in range(1, COLS):
-            rx = (GRID_LEFT - BOARD_RECT.left + col * CELL_SIZE) * scale
-            pygame.draw.line(front, (*pal["bevel_dark"], 45), (rx - 1, 14 * scale), (rx - 1, big_h - 14 * scale), 2)
-            pygame.draw.line(front, (*pal["bevel_light"], 30), (rx + 1, 14 * scale), (rx + 1, big_h - 14 * scale), 2)
+            rx = (view.at((GRID_LEFT + col * CELL_SIZE, 0))[0] - board_px.left) * 2
+            pygame.draw.line(front, (*pal["bevel_dark"], 45), (rx - rib_off, rib_pad), (rx - rib_off, big_h - rib_pad), rib_w)
+            pygame.draw.line(front, (*pal["bevel_light"], 30), (rx + rib_off, rib_pad), (rx + rib_off, big_h - rib_pad), rib_w)
 
         # Subtle top slot notches show where discs enter each of the 7 columns.
+        notch_half = int(round(18 * scale))
+        notch_y = int(round(2 * scale))
+        notch_w = max(1, int(round(36 * scale)))
+        notch_h = max(1, int(round(4 * scale)))
+        notch_rad = max(1, int(round(2 * scale)))
         for col in range(COLS):
-            cx = (self.cell_center(0, col)[0] - BOARD_RECT.left) * scale
-            notch = pygame.Rect(cx - 18 * scale, 2 * scale, 36 * scale, 4 * scale)
-            pygame.draw.rect(front, (*pal["bevel_dark"], 130), notch, border_radius=2 * scale)
+            cx = (view.at(self.cell_center(0, col))[0] - board_px.left) * 2
+            notch = pygame.Rect(cx - notch_half, notch_y, notch_w, notch_h)
+            pygame.draw.rect(front, (*pal["bevel_dark"], 130), notch, border_radius=notch_rad)
 
         # Carve 42 counterbored holes: upper-left inner wall shaded, lower-right lit.
-        hole_r = DISC_RADIUS * scale
+        hole_r = view.u(DISC_RADIUS) * 2
+        collar_r = hole_r + int(round(5 * scale))
+        bevel_r = hole_r + int(round(3 * scale))
+        bevel_off = int(round(2 * scale))
+        shadow_off = int(round(3 * scale))
+        shade_pad = view.u(4)
         for r in range(ROWS):
             for c in range(COLS):
-                cx, cy = self.cell_center(r, c)
-                lx = (cx - BOARD_RECT.left) * scale
-                ly = (cy - BOARD_RECT.top) * scale
+                cx, cy = view.at(self.cell_center(r, c))
+                lx = (cx - board_px.left) * 2
+                ly = (cy - board_px.top) * 2
 
                 # Smooth multi-step counterbore collar + opposing light/shadow bevels.
-                pygame.draw.circle(front, (*pal["bevel_dark"], 110), (lx, ly), hole_r + 5 * scale)
-                pygame.draw.circle(front, effects.mix(pal["face_top"], pal["bevel_light"], 0.45), (lx + 2 * scale, ly + 2 * scale), hole_r + 3 * scale)
-                pygame.draw.circle(front, pal["bevel_dark"], (lx - 2 * scale, ly - 2 * scale), hole_r + 3 * scale)
+                pygame.draw.circle(front, (*pal["bevel_dark"], 110), (lx, ly), collar_r)
+                pygame.draw.circle(front, effects.mix(pal["face_top"], pal["bevel_light"], 0.45), (lx + bevel_off, ly + bevel_off), bevel_r)
+                pygame.draw.circle(front, pal["bevel_dark"], (lx - bevel_off, ly - bevel_off), bevel_r)
                 # Punch the clean transparent cutout so discs show from behind.
                 pygame.draw.circle(front, (0, 0, 0, 0), (lx, ly), hole_r)
 
                 # Cast a soft inner overhang shadow onto the top-left of discs seated behind.
-                shade = pygame.Surface((hole_r * 2 + 8, hole_r * 2 + 8), pygame.SRCALPHA)
-                mid = hole_r + 4
+                mid = hole_r + shade_pad
+                shade = pygame.Surface((mid * 2, mid * 2), pygame.SRCALPHA)
                 pygame.draw.circle(shade, (0, 0, 0, 82), (mid, mid), hole_r)
-                pygame.draw.circle(shade, (0, 0, 0, 0), (mid + 3 * scale, mid + 3 * scale), hole_r)
+                pygame.draw.circle(shade, (0, 0, 0, 0), (mid + shadow_off, mid + shadow_off), hole_r)
                 front.blit(shade, (lx - mid, ly - mid))
 
         # Crisp top-left bevel rim around the moulded shell.
-        border_w = 2 * scale if common.CURRENT_THEME == "contrast" else scale
+        border_w = max(1, int(round((2 if common.CURRENT_THEME == "contrast" else 1) * scale)))
         pygame.draw.rect(front, pal["rim"], (0, 0, big_w, big_h), width=border_w, border_radius=rad)
-        return pygame.transform.smoothscale(front, BOARD_RECT.size)
+        return pygame.transform.smoothscale(front, board_px.size)
 
     def _get_ghost_disc(self, player):
         """Return a cached semi-transparent dimensional disc for the hover preview."""
@@ -467,19 +498,19 @@ class Game(common.BaseGame):
         cached = self._ghost_cache.get(key)
         if cached is not None:
             return cached
-        ghost = effects.disc(DISC_RADIUS - 2, colour, rings=True).copy()
+        ghost = effects.disc(view.u(DISC_RADIUS - 2), colour, rings=True).copy()
         ghost.set_alpha(170)
         self._ghost_cache[key] = ghost
         return ghost
 
     def cell_center(self, row, col):
-        """Return the (x, y) screen pixel centre of cell (row, col)."""
+        """Return the (x, y) design-space centre of cell (row, col)."""
         x = GRID_LEFT + col * CELL_SIZE + CELL_SIZE // 2
         y = GRID_TOP + row * CELL_SIZE + CELL_SIZE // 2
         return (x, y)
 
     def column_at_pos(self, pos):
-        """Return the column index (0..6) under screen point pos, or None."""
+        """Return the column index (0..6) under design point pos, or None."""
         x, y = pos
         if not (common.BOARD_AREA.top <= y <= BOARD_RECT.bottom):
             return None
@@ -650,27 +681,29 @@ class Game(common.BaseGame):
                     self._start_drop(col, row, self.current)
 
     def _draw_disc(self, surface, center, player, radius=None):
-        """Blit a shaded, dimensional game disc from effects.py centered at center."""
-        rad = (DISC_RADIUS + 2) if radius is None else radius
+        """Blit a shaded, dimensional game disc from effects.py centered at a design point."""
+        rad = view.u((DISC_RADIUS + 2) if radius is None else radius)
         colour = common.PLAYER_COLOURS[player]
         img = effects.disc(rad, colour, rings=True)
-        surface.blit(img, img.get_rect(center=(int(center[0]), int(center[1]))))
+        surface.blit(img, img.get_rect(center=view.at(center)))
 
     def _draw_stand_base(self, surface):
         """Draw soft table shadow and a subtle moulded base lip beneath the board."""
         pal = self._board_palette()
-        shadow = effects.soft_shadow(BOARD_RECT.size, 16, blur=14, alpha=115)
-        surface.blit(shadow, (BOARD_RECT.left - 12, BOARD_RECT.top - 8))
+        board_px = view.rect(BOARD_RECT)
+        shadow_blur = view.u(14)
+        shadow = effects.soft_shadow(board_px.size, view.u(16), blur=shadow_blur, alpha=115)
+        surface.blit(shadow, (board_px.left - shadow_blur + view.u(2), board_px.top - shadow_blur + view.u(6)))
 
         # Subtle moulded base rail resting inside the bottom margin of BOARD_AREA.
         foot_rect = pygame.Rect(BOARD_RECT.left + 18, BOARD_RECT.bottom - 2, BOARD_RECT.width - 36, 9)
-        pygame.draw.rect(surface, pal["foot"], foot_rect, border_radius=5)
+        pygame.draw.rect(surface, pal["foot"], view.rect(foot_rect), border_radius=view.u(5))
         pygame.draw.line(
             surface,
             pal["rim"],
-            (foot_rect.left + 8, foot_rect.top + 1),
-            (foot_rect.right - 8, foot_rect.top + 1),
-            1,
+            view.at((foot_rect.left + 8, foot_rect.top + 1)),
+            view.at((foot_rect.right - 8, foot_rect.top + 1)),
+            view.u(1),
         )
 
     def _draw_ghost_and_landing(self, surface, active_col):
@@ -687,7 +720,7 @@ class Game(common.BaseGame):
                 continue
             cx = self.cell_center(0, col)[0]
             cy = BOARD_RECT.top - 14
-            diamond = ((cx, cy - 4), (cx + 4, cy), (cx, cy + 4), (cx - 4, cy))
+            diamond = [view.at(p) for p in ((cx, cy - 4), (cx + 4, cy), (cx, cy + 4), (cx - 4, cy))]
             pygame.draw.polygon(surface, marker_col, diamond)
 
         if not show_hover:
@@ -700,34 +733,36 @@ class Game(common.BaseGame):
         # Hovering ghost disc with gentle bob (static under reduced motion).
         bob = 0.0 if motion.is_reduced() else math.sin(self.pulse_time * 4.2) * 2.5
         ghost = self._get_ghost_disc(self.current)
-        surface.blit(ghost, ghost.get_rect(center=(cx, int(round(GHOST_Y + bob)))))
+        surface.blit(ghost, ghost.get_rect(center=view.at((cx, GHOST_Y + bob))))
 
         # Clean downward chevron beneath the ghost disc.
-        tip_y = int(round(GHOST_Y + DISC_RADIUS + 8 + bob * 0.5))
-        chevron = ((cx - 8, tip_y - 6), (cx, tip_y), (cx + 8, tip_y - 6))
-        pygame.draw.lines(surface, colour, False, chevron, 3)
+        tip_y = GHOST_Y + DISC_RADIUS + 8 + bob * 0.5
+        chevron = [view.at(p) for p in ((cx - 8, tip_y - 6), (cx, tip_y), (cx + 8, tip_y - 6))]
+        pygame.draw.lines(surface, colour, False, chevron, view.u(3))
 
         # Landing hint: quiet tinted well plus notched circular target (shape + colour).
         lx, ly = self.cell_center(land_row, active_col)
-        halo = effects.glow(DISC_RADIUS, colour, alpha=55)
-        surface.blit(halo, halo.get_rect(center=(lx, ly)))
-        pygame.draw.aacircle(surface, effects.lighter(colour, 0.25), (lx, ly), DISC_RADIUS - 5, width=2)
-        pygame.draw.aacircle(surface, common.TEXT, (lx, ly), 5)
+        land_px = view.at((lx, ly))
+        halo = effects.glow(view.u(DISC_RADIUS), colour, alpha=55)
+        surface.blit(halo, halo.get_rect(center=land_px))
+        pygame.draw.aacircle(surface, effects.lighter(colour, 0.25), land_px, view.u(DISC_RADIUS - 5), width=view.u(2))
+        pygame.draw.aacircle(surface, common.TEXT, land_px, view.u(5))
 
         # Four short ticks around the landing ring distinguish it by shape alone.
+        tick_w = view.u(2)
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            inner_pt = (lx + dx * (DISC_RADIUS - 11), ly + dy * (DISC_RADIUS - 11))
-            outer_pt = (lx + dx * (DISC_RADIUS - 5), ly + dy * (DISC_RADIUS - 5))
-            pygame.draw.line(surface, common.TEXT, inner_pt, outer_pt, 2)
+            inner_pt = view.at((lx + dx * (DISC_RADIUS - 11), ly + dy * (DISC_RADIUS - 11)))
+            outer_pt = view.at((lx + dx * (DISC_RADIUS - 5), ly + dy * (DISC_RADIUS - 5)))
+            pygame.draw.line(surface, common.TEXT, inner_pt, outer_pt, tick_w)
 
     def _draw_last_move_marker(self, surface):
         """Draw a quiet geometric centre ring on the most recently dropped disc."""
         if self.last_move is None or self.win_cells:
             return
         lr, lc = self.last_move
-        cx, cy = self.cell_center(lr, lc)
-        pygame.draw.aacircle(surface, common.WHITE, (cx, cy), 8, width=2)
-        pygame.draw.aacircle(surface, common.BG, (cx, cy), 3)
+        center = view.at(self.cell_center(lr, lc))
+        pygame.draw.aacircle(surface, common.WHITE, center, view.u(8), width=view.u(2))
+        pygame.draw.aacircle(surface, common.BG, center, view.u(3))
 
     def _draw_winning_four(self, surface):
         """Lift the four winning discs in front of the moulded board with ring markers."""
@@ -735,68 +770,77 @@ class Game(common.BaseGame):
             return
 
         lift = motion.ease_out(self.win_lift)
+        board_px = view.rect(BOARD_RECT)
 
         # Calmly dim the rest of the rounded board so the winning four stand out.
         self._dim_veil.fill((0, 0, 0, 0))
         pygame.draw.rect(
             self._dim_veil,
             (0, 0, 0, int(round(78 * lift))),
-            (0, 0, BOARD_RECT.width, BOARD_RECT.height),
-            border_radius=16,
+            (0, 0, board_px.width, board_px.height),
+            border_radius=view.u(16),
         )
-        surface.blit(self._dim_veil, BOARD_RECT.topleft)
+        surface.blit(self._dim_veil, board_px.topleft)
 
         # Subtle connecting beam behind the lifted four discs.
         start_pt = self.cell_center(*self.win_cells[0])
         end_pt = self.cell_center(*self.win_cells[-1])
         lift_y = -5.0 * lift
-        beam_a = (start_pt[0], start_pt[1] + lift_y)
-        beam_b = (end_pt[0], end_pt[1] + lift_y)
-        effects.rounded_line(surface, (*common.HIGHLIGHT, int(115 * lift)), beam_a, beam_b, 8)
+        beam_a = view.pt((start_pt[0], start_pt[1] + lift_y))
+        beam_b = view.pt((end_pt[0], end_pt[1] + lift_y))
+        effects.rounded_line(surface, (*common.HIGHLIGHT, int(115 * lift)), beam_a, beam_b, view.u(8))
 
         # Subtle breathing on the ring marker (kept compact so neighbours never touch).
         wave = 0.0 if motion.is_reduced() else (0.5 + 0.5 * math.sin(self.pulse_time * 5.0))
-        ring_r = int(round(DISC_RADIUS + 3 + 1.5 * wave))
+        ring_r = view.u(DISC_RADIUS + 3 + 1.5 * wave)
+        disc_r_px = view.u(DISC_RADIUS)
+        ring_w = view.u(3)
+        thin = view.u(1)
+        tick_w = view.u(2)
+        tick_inner = ring_r - view.u(2)
+        tick_outer = ring_r + view.u(3)
 
         for row, col in self.win_cells:
             cx, cy = self.cell_center(row, col)
             player = self.board[row][col]
             if player is EMPTY:
                 continue
-            ly = int(round(cy + lift_y))
+            lifted = (cx, cy + lift_y)
+            lifted_px = view.at(lifted)
 
             # Soft floating shadow and warm halo directly behind the lifted disc.
-            shadow = effects.glow(DISC_RADIUS + 13, (0, 0, 0), alpha=int(130 * lift))
-            surface.blit(shadow, shadow.get_rect(center=(cx + 3, cy + 5)))
-            aura = effects.glow(DISC_RADIUS + 12, common.HIGHLIGHT, alpha=int(72 * lift))
-            surface.blit(aura, aura.get_rect(center=(cx, ly)))
+            shadow = effects.glow(view.u(DISC_RADIUS + 13), (0, 0, 0), alpha=int(130 * lift))
+            surface.blit(shadow, shadow.get_rect(center=view.at((cx + 3, cy + 5))))
+            aura = effects.glow(view.u(DISC_RADIUS + 12), common.HIGHLIGHT, alpha=int(72 * lift))
+            surface.blit(aura, aura.get_rect(center=lifted_px))
 
             # Lifted dimensional disc drawn IN FRONT of board_front.
-            self._draw_disc(surface, (cx, ly), player, radius=DISC_RADIUS + 2)
+            self._draw_disc(surface, lifted, player, radius=DISC_RADIUS + 2)
 
             # Crisp machined ring marker with diagonal ticks (clean separation between neighbours).
-            pygame.draw.aacircle(surface, common.HIGHLIGHT, (cx, ly), ring_r, width=3)
-            pygame.draw.aacircle(surface, common.WHITE, (cx, ly), DISC_RADIUS, width=1)
+            pygame.draw.aacircle(surface, common.HIGHLIGHT, lifted_px, ring_r, width=ring_w)
+            pygame.draw.aacircle(surface, common.WHITE, lifted_px, disc_r_px, width=thin)
             diag = 0.7071
             for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-                p1 = (cx + sx * diag * (ring_r - 2), ly + sy * diag * (ring_r - 2))
-                p2 = (cx + sx * diag * (ring_r + 3), ly + sy * diag * (ring_r + 3))
-                pygame.draw.line(surface, common.HIGHLIGHT, p1, p2, 2)
+                p1 = (lifted_px[0] + sx * diag * tick_inner, lifted_px[1] + sy * diag * tick_inner)
+                p2 = (lifted_px[0] + sx * diag * tick_outer, lifted_px[1] + sy * diag * tick_outer)
+                pygame.draw.line(surface, common.HIGHLIGHT, p1, p2, tick_w)
 
     def draw_board(self, surface):
         """Draw the moulded board, falling/settled discs behind it, hints, and winners."""
         self._ensure_surfaces()
         active_col = self._active_column()
+        board_px = view.rect(BOARD_RECT)
 
         # 1. Ground shadow, stand base, and dark recessed backplate.
         self._draw_stand_base(surface)
-        surface.blit(self.board_back, BOARD_RECT.topleft)
+        surface.blit(self.board_back, board_px.topleft)
 
         # 2. Subtle vertical light guide behind the hovered legal column.
         if self._can_human_act() and active_col is not None:
             if landing_row(self.board, active_col) is not None:
                 self._guide_surf.fill((*common.PLAYER_COLOURS[self.current], 24))
-                guide_pos = (GRID_LEFT + active_col * CELL_SIZE + 4, BOARD_RECT.top + 4)
+                guide_pos = view.at((GRID_LEFT + active_col * CELL_SIZE + 4, BOARD_RECT.top + 4))
                 surface.blit(self._guide_surf, guide_pos)
 
         # 3. Settled discs and the falling disc (drawn BEHIND the moulded front).
@@ -817,7 +861,7 @@ class Game(common.BaseGame):
             )
 
         # 4. Moulded board front with bevelled circular holes over the discs.
-        surface.blit(self.board_front, BOARD_RECT.topleft)
+        surface.blit(self.board_front, board_px.topleft)
 
         # 5. Quiet centre marker on the most recently dropped disc.
         self._draw_last_move_marker(surface)
