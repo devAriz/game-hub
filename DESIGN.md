@@ -32,7 +32,7 @@ Display font for headings: Bahnschrift, then fallbacks. Interface font: Segoe UI
 
 ## 3. Layout (logical size 1280 x 720)
 
-- `WIDTH, HEIGHT = 1280, 720`. The window is resizable and the whole picture scales (`pygame.SCALED | pygame.RESIZABLE`, linear filtering), so event positions are always logical. If SCALED is not available, fall back to a normal window.
+- `WIDTH, HEIGHT = 1280, 720` are design units, not pixels. The window opens borderless at the monitor's own size (F11: resizable window); see section 8.
 - Unchanged: `BOARD_AREA = (40, 90, 600, 600)`, `PANEL = (670, 90, 290, 600)`. New: `INFO = pygame.Rect(980, 90, 260, 600)`.
 - Lobby, all visible without scrolling: top bar (logo; theme, motion and sound controls), featured game on the left, 3 x 2 library of cards on the right, recently played below the featured game.
 
@@ -92,21 +92,13 @@ With reduced motion on: progress is 1 at once, transitions call `on_middle` imme
 
 All old and new tests pass, the rules part of every game is unchanged from `baseline/`, every screen was looked at, before/after screenshots exist, and VIVA_NOTES.md describes the new files.
 
-## 8. Sharp drawing at every window size (replaces the SCALED window in section 3)
+## 8. Sharp drawing at every window size
 
-Cause of the blur: a 1280 x 720 picture was stretched to the window. From now on nothing finished is ever stretched. Code keeps **thinking** in logical units (1280 x 720); `view.py` turns them into real pixels at the moment of drawing. Layout constants, click areas and rules therefore stay as they are.
+Nothing finished is ever stretched. Code keeps **thinking** in 1280 x 720 design units; `view.py` turns them into real pixels at the moment of drawing. Layout constants, click areas and rules never change with the window.
 
-**view.py** (small, no game knowledge, imported by all drawing files):
-- `set_window(width, height)`: `scale = min(width / 1280, height / 720)`, and `offset` to centre the content. At exactly 1280 x 720 the scale is 1 and the offset (0, 0). `scale()`, `offset()`, `version()` (a number that grows on every change; use it, or the scale, in every cache key).
-- `px(length)` -> real pixels (at least 1 for a length above 0); `pos(point)`, `rect(r)` -> real position and pygame.Rect, including the offset on the window. Neighbouring rectangles must not leave gaps: round the edges, not the width.
-- `to_logical(point)`, `mouse_pos()` (replaces `pygame.mouse.get_pos()` everywhere), `to_logical_event(event)` (copy of a mouse event with a logical `pos`).
-- Drawing in logical units: `fill`, `draw_rect`, `draw_circle`, `draw_line`, `draw_lines`, `draw_polygon`, `draw_arc`, `set_clip`, `blit(surface, sprite, topleft)`, `blit_center(surface, sprite, center)`, same argument order as pygame. Line widths and corner radii are scaled too. Curves and slanted edges are anti-aliased.
-- `layer(size)` -> transparent Surface for a logical size, drawn on with the same functions (no window offset; view must know which surfaces are layers). `logical_size(sprite)`.
-- `artwork(size, paint, key)`: calls `paint(big_surface, factor)` once at 3 to 4 times the FINAL pixel size, reduces it with `smoothscale`, caches it by key, size, scale and theme. Old scales are dropped from the cache.
-
-Rules:
-- `effects.py` functions take logical sizes and return sprites with real pixels, ready for `view.blit`. `common.draw_text` renders the font at `px(size)`: text is never scaled as a picture. Text measuring returns logical sizes.
-- The window is plain `pygame.RESIZABLE`, made DPI-aware before the display starts (`SDL_WINDOWS_DPI_AWARENESS=permonitorv2`). First size: the largest 16:9 size that comfortably fits the desktop. Smallest size 960 x 540. On `VIDEORESIZE` / `WINDOWSIZECHANGED` call `set_window`, rebuild caches in small steps, keep the match running.
-- The background colour and ambient light fill the WHOLE window, whatever its shape. No bars.
-- Events given to `App.handle_event`, `Game.handle_event` and buttons are logical. `App.run` converts them.
-- Performance at 1920 x 1080: average under 12 ms, no frame over 33 ms after the first second, except within 0.5 s after a resize.
+- `view.scale = min(width / 1280, height / 720)`; `view.frame` is the centred design area. The background fills the whole window, so there are no bars.
+- `view.u(length)`, `view.at(point)` (whole pixels), `view.pt(point)` (exact), `view.rect(rect)` (edges are rounded, so neighbours always touch).
+- `App.handle_event` converts mouse events with `view.to_design`; hovering uses `view.mouse()`.
+- `common.draw_text`, `effects.draw_card` and `Button` take design units. `effects` functions that return a picture (`disc`, `ball`, `glow`, `soft_shadow`, `vertical_gradient`) take pixels.
+- Every cached picture is built at its final pixel size and rebuilt when the window size or theme changes. A game in progress is not touched.
+- At exactly 1280 x 720 the scale is 1 and every screen looks as it did before.
