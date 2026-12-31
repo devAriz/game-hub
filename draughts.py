@@ -13,7 +13,7 @@ import sounds
 # ============================================================================
 
 BOARD_SIZE = 8
-SQUARE_SIZE = common.BOARD_AREA.width // BOARD_SIZE  # 600 // 8 = 75 px
+SQUARE_SIZE = common.BOARD_AREA.width // BOARD_SIZE  # 600 // 8 = 75 design units
 
 # Piece codes stored in the 8x8 board list.
 EMPTY = 0
@@ -404,17 +404,31 @@ def choose_ai_move(board, ai_player, difficulty, stop=None):
 import math
 import effects
 import motion
+import view
 
 # Animation durations (kept brisk and within one third of the original timings).
 STEP_ANIM_TIME = 0.20
 CAPTURE_FADE_TIME = 0.22
 PIECE_RADIUS = 25
 
-# Caches for pre-rendered board, pieces, crown, and soft markers (rebuilt per theme).
+# Caches for pre-rendered board, pieces, crown, and soft markers (rebuilt per theme/size).
 _BOARD_CACHE = {}
 _PIECE_CACHE = {}
 _CROWN_CACHE = {}
 _SHADOW_CACHE = {}
+_CACHE_VIEW = None
+
+
+def _sync_cache_scale():
+    """Drop cached pictures when the window size or scale changes so memory stays bounded."""
+    global _CACHE_VIEW
+    current_view = (view.size, view.scale)
+    if _CACHE_VIEW != current_view:
+        _BOARD_CACHE.clear()
+        _PIECE_CACHE.clear()
+        _CROWN_CACHE.clear()
+        _SHADOW_CACHE.clear()
+        _CACHE_VIEW = current_view
 
 
 def _draughts_palette():
@@ -449,99 +463,131 @@ def _draughts_palette():
     }
 
 
+def _build_tile(tile_size, base_colour, is_dark):
+    """Build one light or dark slate tile of exact pixel size tile_size."""
+    tw, th = tile_size
+    if is_dark:
+        tile = effects.vertical_gradient(
+            tile_size,
+            effects.lighter(base_colour, 0.06),
+            effects.darker(base_colour, 0.07),
+        ).copy()
+    else:
+        tile = effects.vertical_gradient(
+            tile_size,
+            effects.lighter(base_colour, 0.05),
+            effects.darker(base_colour, 0.05),
+        ).copy()
+
+    thin = view.u(1)
+    # Subtle stone/slate horizontal grain lines (low contrast so board stays calm).
+    for y in range(6, SQUARE_SIZE, 11):
+        py = view.u(y)
+        if py >= th:
+            continue
+        if is_dark:
+            shade = effects.lighter(base_colour, 0.04) if (y // 11) % 2 == 0 else effects.darker(base_colour, 0.04)
+        else:
+            shade = effects.darker(base_colour, 0.03) if (y // 11) % 2 == 0 else effects.lighter(base_colour, 0.03)
+        pygame.draw.line(tile, shade, (0, py), (tw - 1, py), thin)
+
+    # Fine bevel edge on each tile: light catch on top-left, quiet shadow on bottom-right.
+    if is_dark:
+        pygame.draw.line(tile, effects.darker(base_colour, 0.25), (0, 0), (tw - 1, 0), thin)
+        pygame.draw.line(tile, effects.darker(base_colour, 0.20), (0, 0), (0, th - 1), thin)
+        pygame.draw.line(tile, effects.lighter(base_colour, 0.10), (0, th - 1), (tw - 1, th - 1), thin)
+    else:
+        pygame.draw.line(tile, effects.lighter(base_colour, 0.14), (0, 0), (tw - 1, 0), thin)
+        pygame.draw.line(tile, effects.lighter(base_colour, 0.10), (0, 0), (0, th - 1), thin)
+    return tile
+
+
 def _build_board_surface(theme_name):
-    """Pre-render the 600x600 fine slate draughts board once per theme."""
+    """Pre-render the fine slate draughts board once per theme and window size."""
     pal = _draughts_palette()
-    size = common.BOARD_AREA.width
-    board_surf = pygame.Surface((size, size), pygame.SRCALPHA)
+    board_px = view.rect(common.BOARD_AREA)
+    board_surf = pygame.Surface(board_px.size, pygame.SRCALPHA)
 
     light_base = pal["light_sq"]
     dark_base = pal["dark_sq"]
 
-    # Build one reusable light tile and one dark tile with subtle top-left lighting
-    # and quiet stone grain so the board feels tactile without competing with pieces.
-    light_tile = effects.vertical_gradient(
-        (SQUARE_SIZE, SQUARE_SIZE),
-        effects.lighter(light_base, 0.05),
-        effects.darker(light_base, 0.05),
-    ).copy()
-    dark_tile = effects.vertical_gradient(
-        (SQUARE_SIZE, SQUARE_SIZE),
-        effects.lighter(dark_base, 0.06),
-        effects.darker(dark_base, 0.07),
-    ).copy()
-
-    # Subtle stone/slate horizontal grain lines (low contrast so board stays calm).
-    for y in range(6, SQUARE_SIZE, 11):
-        shade_l = effects.darker(light_base, 0.03) if (y // 11) % 2 == 0 else effects.lighter(light_base, 0.03)
-        shade_d = effects.lighter(dark_base, 0.04) if (y // 11) % 2 == 0 else effects.darker(dark_base, 0.04)
-        pygame.draw.line(light_tile, shade_l, (0, y), (SQUARE_SIZE - 1, y), 1)
-        pygame.draw.line(dark_tile, shade_d, (0, y), (SQUARE_SIZE - 1, y), 1)
-
-    # Fine bevel edge on each tile: light catch on top-left, quiet shadow on bottom-right.
-    pygame.draw.line(light_tile, effects.lighter(light_base, 0.14), (0, 0), (SQUARE_SIZE - 1, 0), 1)
-    pygame.draw.line(light_tile, effects.lighter(light_base, 0.10), (0, 0), (0, SQUARE_SIZE - 1), 1)
-    pygame.draw.line(dark_tile, effects.darker(dark_base, 0.25), (0, 0), (SQUARE_SIZE - 1, 0), 1)
-    pygame.draw.line(dark_tile, effects.darker(dark_base, 0.20), (0, 0), (0, SQUARE_SIZE - 1), 1)
-    pygame.draw.line(
-        dark_tile,
-        effects.lighter(dark_base, 0.10),
-        (0, SQUARE_SIZE - 1),
-        (SQUARE_SIZE - 1, SQUARE_SIZE - 1),
-        1,
-    )
-
+    # Build reusable tiles per pixel size (edges are rounded so neighbouring squares always touch).
+    tiles = {}
     for row in range(BOARD_SIZE):
         for col in range(BOARD_SIZE):
-            tile = dark_tile if is_dark_square(row, col) else light_tile
-            board_surf.blit(tile, (col * SQUARE_SIZE, row * SQUARE_SIZE))
+            sq_design = (
+                common.BOARD_AREA.left + col * SQUARE_SIZE,
+                common.BOARD_AREA.top + row * SQUARE_SIZE,
+                SQUARE_SIZE,
+                SQUARE_SIZE,
+            )
+            sq_px = view.rect(sq_design).move(-board_px.left, -board_px.top)
+            dark = is_dark_square(row, col)
+            tile_key = (dark, sq_px.size)
+            tile = tiles.get(tile_key)
+            if tile is None:
+                tile = _build_tile(sq_px.size, dark_base if dark else light_base, dark)
+                tiles[tile_key] = tile
+            board_surf.blit(tile, sq_px.topleft)
 
     # Crisp tile seams in High Contrast mode for extra readability.
     if theme_name == "contrast":
+        thin = view.u(1)
         for i in range(1, BOARD_SIZE):
-            pos = i * SQUARE_SIZE
-            pygame.draw.line(board_surf, pal["seam"], (pos, 0), (pos, size), 1)
-            pygame.draw.line(board_surf, pal["seam"], (0, pos), (size, pos), 1)
+            sx = view.at((common.BOARD_AREA.left + i * SQUARE_SIZE, common.BOARD_AREA.top))[0] - board_px.left
+            sy = view.at((common.BOARD_AREA.left, common.BOARD_AREA.top + i * SQUARE_SIZE))[1] - board_px.top
+            pygame.draw.line(board_surf, pal["seam"], (sx, 0), (sx, board_px.height), thin)
+            pygame.draw.line(board_surf, pal["seam"], (0, sy), (board_px.width, sy), thin)
 
     # Clip the board cleanly to rounded corners matching BaseGame's outer frame.
-    mask = effects.vertical_gradient((size, size), (255, 255, 255), (255, 255, 255), radius=10)
+    radius = view.u(10)
+    mask = effects.vertical_gradient(board_px.size, (255, 255, 255), (255, 255, 255), radius=radius)
     board_surf.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
 
     # Subtle outer frame border tinted gently with the game's terracotta accent.
-    pygame.draw.rect(board_surf, pal["trim"], (0, 0, size, size), width=2, border_radius=10)
+    pygame.draw.rect(
+        board_surf,
+        pal["trim"],
+        (0, 0, board_px.width, board_px.height),
+        width=view.u(2),
+        border_radius=radius,
+    )
     return board_surf
 
 
 def _get_board_surface():
-    """Return the cached board surface for the active theme."""
+    """Return the cached board surface for the active theme and window size."""
+    _sync_cache_scale()
     key = common.CURRENT_THEME
     surf = _BOARD_CACHE.get(key)
     if surf is None:
-        surf = _build_board_surface(key)
+        surf = _build_board_surface(common.CURRENT_THEME)
         _BOARD_CACHE[key] = surf
     return surf
 
 
 def _get_crown_surface():
     """Build and cache a 4x supersampled antique-gold crown for king pieces."""
+    _sync_cache_scale()
     key = common.CURRENT_THEME
     cached = _CROWN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    out_w, out_h = 34, 24
-    scale = 4
-    big = pygame.Surface((out_w * scale, out_h * scale), pygame.SRCALPHA)
-    cx = (out_w * scale) // 2
-    cy = (out_h * scale) // 2 + 4
+    out_w, out_h = view.u(34), view.u(24)
+    scale = 4 * view.scale
+    big_w, big_h = out_w * 4, out_h * 4
+    big = pygame.Surface((big_w, big_h), pygame.SRCALPHA)
+    cx = big_w // 2
+    cy = big_h // 2 + view.u(4)
 
-    gold = (242, 206, 114) if key != "contrast" else (255, 224, 92)
+    gold = (242, 206, 114) if common.CURRENT_THEME != "contrast" else (255, 224, 92)
     gold_light = effects.lighter(gold, 0.32)
     gold_dark = effects.darker(gold, 0.34)
     outline = (34, 24, 12)
 
     def pt(dx, dy):
-        return (int(cx + dx * scale), int(cy + dy * scale))
+        return (int(round(cx + dx * scale)), int(round(cy + dy * scale)))
 
     # Three-peak imperial crown silhouette.
     body_pts = [
@@ -554,7 +600,8 @@ def _get_crown_surface():
         pt(11.5, 5.5),
     ]
     # Soft shadow behind crown so it sits crisply on both P1 and P2 pieces.
-    shadow_pts = [(x + 4, y + 6) for x, y in body_pts]
+    sh_dx, sh_dy = view.u(4), view.u(6)
+    shadow_pts = [(x + sh_dx, y + sh_dy) for x, y in body_pts]
     pygame.draw.polygon(big, (0, 0, 0, 120), shadow_pts)
 
     pygame.draw.polygon(big, gold, body_pts)
@@ -564,17 +611,23 @@ def _get_crown_surface():
     right_shade = [pt(0.0, -8.5), pt(5.5, 0.0), pt(13.5, -5.5), pt(11.5, 5.5), pt(0.0, 5.5)]
     pygame.draw.polygon(big, gold_light, left_sheen)
     pygame.draw.polygon(big, effects.mix(gold, gold_dark, 0.45), right_shade)
-    pygame.draw.polygon(big, outline, body_pts, width=scale * 1 + 2)
+    body_outline_w = max(1, int(round(scale)) + view.u(2))
+    pygame.draw.polygon(big, outline, body_pts, width=body_outline_w)
 
     # Crown band at the bottom.
-    band = pygame.Rect(pt(-11.5, 4.5)[0], pt(-11.5, 4.5)[1], int(23 * scale), int(4.2 * scale))
-    pygame.draw.rect(big, gold_dark, band, border_radius=2 * scale)
-    pygame.draw.rect(big, outline, band, width=scale + 1, border_radius=2 * scale)
+    band_tl = pt(-11.5, 4.5)
+    band = pygame.Rect(band_tl[0], band_tl[1], max(1, int(23 * scale)), max(1, int(4.2 * scale)))
+    band_rad = max(1, int(round(2 * scale)))
+    band_outline_w = max(1, int(round(scale)) + view.u(1))
+    pygame.draw.rect(big, gold_dark, band, border_radius=band_rad)
+    pygame.draw.rect(big, outline, band, width=band_outline_w, border_radius=band_rad)
 
     # Three tiny finial pearls at the tips.
+    pearl_r = max(1, int(2.3 * scale))
+    pearl_w = max(1, int(round(scale)))
     for px, py in ((-13.5, -6.5), (0.0, -9.5), (13.5, -6.5)):
-        pygame.draw.circle(big, gold_light, pt(px, py), int(2.3 * scale))
-        pygame.draw.circle(big, outline, pt(px, py), int(2.3 * scale), width=scale)
+        pygame.draw.circle(big, gold_light, pt(px, py), pearl_r)
+        pygame.draw.circle(big, outline, pt(px, py), pearl_r, width=pearl_w)
 
     crown = pygame.transform.smoothscale(big, (out_w, out_h))
     _CROWN_CACHE[key] = crown
@@ -582,7 +635,7 @@ def _get_crown_surface():
 
 
 def _draw_side_wall(target, center, radius, base_colour, thickness):
-    """Draw a shaded cylindrical checker edge with subtle grip flutes."""
+    """Draw a shaded cylindrical checker edge with subtle grip flutes (pixel units)."""
     cx, cy = center
     # Stack shaded horizontal slices to form a smooth 3D checker rim wall.
     for dy in range(thickness, 0, -1):
@@ -591,14 +644,15 @@ def _draw_side_wall(target, center, radius, base_colour, thickness):
         pygame.draw.aacircle(target, rim_col, (cx, cy + dy), radius)
 
     # Subtle vertical knurling/fluting highlights along the front curved rim.
+    thin = view.u(1)
     flute_hi = (*effects.lighter(base_colour, 0.14), 90)
     flute_lo = (*effects.darker(base_colour, 0.56), 115)
     for angle_deg in range(20, 165, 16):
         rad = math.radians(angle_deg)
-        fx = int(round(cx + math.cos(rad) * (radius - 1)))
+        fx = int(round(cx + math.cos(rad) * (radius - thin)))
         fy = int(round(cy + math.sin(rad) * (radius * 0.92)))
         col = flute_hi if angle_deg > 95 else flute_lo
-        pygame.draw.line(target, col, (fx, fy), (fx, fy + thickness - 1), 1)
+        pygame.draw.line(target, col, (fx, fy), (fx, fy + thickness - 1), thin)
 
 
 def _draw_piece_emblem(target, center, owner, base_colour):
@@ -606,32 +660,38 @@ def _draw_piece_emblem(target, center, owner, base_colour):
     cx, cy = center
     hi = (*effects.lighter(base_colour, 0.42), 140)
     lo = (*effects.darker(base_colour, 0.45), 140)
+    thin = view.u(1)
+    bold = view.u(2)
 
     if owner == 0:
         # Player 1: crisp engraved diamond star inside the center dish.
-        pts = [(cx, cy - 7), (cx + 7, cy), (cx, cy + 7), (cx - 7, cy)]
-        pts_hi = [(x - 1, y - 1) for x, y in pts]
-        pygame.draw.polygon(target, hi, pts_hi, width=1)
-        pygame.draw.polygon(target, lo, pts, width=2)
+        r = view.u(7)
+        pts = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+        pts_hi = [(x - thin, y - thin) for x, y in pts]
+        pygame.draw.polygon(target, hi, pts_hi, width=thin)
+        pygame.draw.polygon(target, lo, pts, width=bold)
     else:
         # Player 2: crisp engraved concentric circle & center dot.
-        pygame.draw.aacircle(target, hi, (cx - 1, cy - 1), 6, width=1)
-        pygame.draw.aacircle(target, lo, (cx, cy), 6, width=2)
-        pygame.draw.aacircle(target, hi, (cx, cy), 2)
+        r = view.u(6)
+        pygame.draw.aacircle(target, hi, (cx - thin, cy - thin), r, width=thin)
+        pygame.draw.aacircle(target, lo, (cx, cy), r, width=bold)
+        pygame.draw.aacircle(target, hi, (cx, cy), bold)
 
 
 def _get_ground_shadow(radius):
-    """Return a cached soft elliptical ground shadow used beneath lifted pieces."""
-    key = int(radius)
+    """Return a cached soft ground shadow used beneath lifted pieces (radius in pixels)."""
+    _sync_cache_scale()
+    rad = int(radius)
+    key = rad
     cached = _SHADOW_CACHE.get(key)
     if cached is not None:
         return cached
 
-    size = key * 3
+    size = rad * 3
     surf = pygame.Surface((size, size), pygame.SRCALPHA)
     center = size // 2
-    pygame.draw.circle(surf, (0, 0, 0, 125), (center, center), key)
-    blur = max(3, key // 5)
+    pygame.draw.circle(surf, (0, 0, 0, 125), (center, center), rad)
+    blur = max(view.u(3), rad // 5)
     for _ in range(2):
         surf = pygame.transform.box_blur(surf, blur, repeat_edge_pixels=False)
     _SHADOW_CACHE[key] = surf
@@ -640,6 +700,7 @@ def _get_ground_shadow(radius):
 
 def _get_piece_surface(piece):
     """Build and cache a dimensional ridged man or double-height king Surface."""
+    _sync_cache_scale()
     owner = piece_owner(piece)
     base_col = common.P1_COLOUR if owner == 0 else common.P2_COLOUR
     # Slightly richer tone in midnight so discs feel like satin-glazed stones.
@@ -654,35 +715,38 @@ def _get_piece_surface(piece):
         return cached
 
     # Canvas has extra headroom so double-height kings never clip.
-    width, height = 80, 88
-    cx, cy = 40, 48
+    width, height = view.u(80), view.u(88)
+    cx, cy = view.u(40), view.u(48)
+    radius = view.u(PIECE_RADIUS)
+    thickness = view.u(5)
     canvas = pygame.Surface((width, height), pygame.SRCALPHA)
 
     if not is_king(piece):
-        _draw_side_wall(canvas, (cx, cy), PIECE_RADIUS, disc_col, thickness=5)
-        top_disc = effects.disc(PIECE_RADIUS, disc_col, rings=True)
+        _draw_side_wall(canvas, (cx, cy), radius, disc_col, thickness=thickness)
+        top_disc = effects.disc(radius, disc_col, rings=True)
         canvas.blit(top_disc, top_disc.get_rect(center=(cx, cy)))
         _draw_piece_emblem(canvas, (cx, cy), owner, disc_col)
     else:
         # Double-height stacked king: bottom checker + shadow seam + upper checker + crown.
-        lower_y = cy + 3
-        upper_y = cy - 5
-        _draw_side_wall(canvas, (cx, lower_y), PIECE_RADIUS, disc_col, thickness=5)
-        lower_disc = effects.disc(PIECE_RADIUS, disc_col, rings=True)
+        lower_y = cy + view.u(3)
+        upper_y = cy - view.u(5)
+        upper_radius = view.u(PIECE_RADIUS - 1)
+        _draw_side_wall(canvas, (cx, lower_y), radius, disc_col, thickness=thickness)
+        lower_disc = effects.disc(radius, disc_col, rings=True)
         canvas.blit(lower_disc, lower_disc.get_rect(center=(cx, lower_y)))
 
         # Crisp separation shadow between the two stacked checkers.
-        seam_shadow = _get_ground_shadow(PIECE_RADIUS - 2)
+        seam_shadow = _get_ground_shadow(view.u(PIECE_RADIUS - 2))
         seam_copy = seam_shadow.copy()
         seam_copy.set_alpha(150)
-        canvas.blit(seam_copy, seam_copy.get_rect(center=(cx + 1, upper_y + 4)))
+        canvas.blit(seam_copy, seam_copy.get_rect(center=(cx + view.u(1), upper_y + view.u(4))))
 
-        _draw_side_wall(canvas, (cx, upper_y), PIECE_RADIUS - 1, disc_col, thickness=5)
-        upper_disc = effects.disc(PIECE_RADIUS - 1, disc_col, rings=True)
+        _draw_side_wall(canvas, (cx, upper_y), upper_radius, disc_col, thickness=thickness)
+        upper_disc = effects.disc(upper_radius, disc_col, rings=True)
         canvas.blit(upper_disc, upper_disc.get_rect(center=(cx, upper_y)))
 
         crown = _get_crown_surface()
-        canvas.blit(crown, crown.get_rect(center=(cx, upper_y - 1)))
+        canvas.blit(crown, crown.get_rect(center=(cx, upper_y - view.u(1))))
 
     # Anchor offset (cx, cy) stored alongside the surface for exact square centering.
     result = (canvas, (cx, cy))
@@ -691,16 +755,19 @@ def _get_piece_surface(piece):
 
 
 def _draw_corner_brackets(surface, rect, colour, arm=11, width=2):
-    """Draw four clean L-shaped corner brackets inside rect."""
-    l, t, r, b = rect.left, rect.top, rect.right - 1, rect.bottom - 1
+    """Draw four clean L-shaped corner brackets inside a design rect."""
+    px = view.rect(rect)
+    arm_px = view.u(arm)
+    width_px = view.u(width)
+    l, t, r, b = px.left, px.top, px.right - 1, px.bottom - 1
     corners = (
-        ((l, t + arm), (l, t), (l + arm, t)),
-        ((r - arm, t), (r, t), (r, t + arm)),
-        ((l, b - arm), (l, b), (l + arm, b)),
-        ((r - arm, b), (r, b), (r, b - arm)),
+        ((l, t + arm_px), (l, t), (l + arm_px, t)),
+        ((r - arm_px, t), (r, t), (r, t + arm_px)),
+        ((l, b - arm_px), (l, b), (l + arm_px, b)),
+        ((r - arm_px, b), (r, b), (r, b - arm_px)),
     )
     for pts in corners:
-        pygame.draw.lines(surface, colour, False, pts, width)
+        pygame.draw.lines(surface, colour, False, pts, width_px)
 
 
 def _draw_arrow_segment(surface, start, end, colour, width=4):
@@ -717,7 +784,7 @@ def _draw_arrow_segment(surface, start, end, colour, width=4):
     # Shorten ends so the arrow flows cleanly between piece centers and target glyphs.
     p1 = (x1 + ux * 22, y1 + uy * 22)
     p2 = (x2 - ux * 24, y2 - uy * 24)
-    effects.rounded_line(surface, colour, p1, p2, width)
+    effects.rounded_line(surface, colour, view.pt(p1), view.pt(p2), view.u(width))
 
     # Crisp triangle arrowhead pointing toward the landing square.
     tip = (x2 - ux * 17, y2 - uy * 17)
@@ -725,9 +792,9 @@ def _draw_arrow_segment(surface, start, end, colour, width=4):
     base_y = tip[1] - uy * 10
     perp_x, perp_y = -uy * 6.0, ux * 6.0
     head = [
-        (int(round(tip[0])), int(round(tip[1]))),
-        (int(round(base_x + perp_x)), int(round(base_y + perp_y))),
-        (int(round(base_x - perp_x)), int(round(base_y - perp_y))),
+        view.at(tip),
+        view.at((base_x + perp_x, base_y + perp_y)),
+        view.at((base_x - perp_x, base_y - perp_y)),
     ]
     pygame.draw.polygon(surface, colour[:3], head)
 
@@ -764,20 +831,20 @@ class Game(common.BaseGame):
         # Non-blocking shrink-and-fade visuals for captured pieces.
         self.fading_captures = []
         self._fx_time = 0.0
-        self._sq_overlay = pygame.Surface((SQUARE_SIZE, SQUARE_SIZE), pygame.SRCALPHA)
+        self._sq_overlay = None
 
         self._update_status_message()
 
     # --- Coordinate helpers ---
 
     def _square_rect(self, row, col):
-        """Return the pygame.Rect on screen for board square (row, col)."""
+        """Return the design-space pygame.Rect for board square (row, col)."""
         x = common.BOARD_AREA.left + col * SQUARE_SIZE
         y = common.BOARD_AREA.top + row * SQUARE_SIZE
         return pygame.Rect(x, y, SQUARE_SIZE, SQUARE_SIZE)
 
     def _square_center(self, square):
-        """Return the (x, y) pixel center of (row, col)."""
+        """Return the (x, y) design-space center of (row, col)."""
         row, col = square
         return self._square_rect(row, col).center
 
@@ -1059,35 +1126,42 @@ class Game(common.BaseGame):
     # --- Drawing helpers ---
 
     def _fill_square_tint(self, surface, rect, rgba):
-        """Blit a soft translucent tint over one square without allocating per frame."""
+        """Blit a soft translucent tint over one design square without reallocating unnecessarily."""
+        px = view.rect(rect)
+        if self._sq_overlay is None or self._sq_overlay.get_size() != px.size:
+            self._sq_overlay = pygame.Surface(px.size, pygame.SRCALPHA)
         self._sq_overlay.fill(rgba)
-        surface.blit(self._sq_overlay, rect.topleft)
+        surface.blit(self._sq_overlay, px.topleft)
 
     def _draw_piece(self, surface, piece, center, lift=0.0, scale=1.0, alpha=255):
-        """Draw a cached ridged checker (or double-height king) at pixel center."""
+        """Draw a cached ridged checker (or double-height king) at a design center."""
         cx, cy = float(center[0]), float(center[1])
         sprite, (ax, ay) = _get_piece_surface(piece)
 
         # When lifted during travel or selection, keep a soft ground shadow on the board.
         if lift > 0.5:
-            shadow = _get_ground_shadow(PIECE_RADIUS + int(lift * 0.18))
+            shadow = _get_ground_shadow(view.u(PIECE_RADIUS + int(lift * 0.18)))
             shadow_alpha = max(45, int(135 - lift * 2.5))
             shadow_copy = shadow.copy()
             shadow_copy.set_alpha(shadow_alpha)
-            surface.blit(shadow_copy, shadow_copy.get_rect(center=(int(cx + lift * 0.28), int(cy + 5 + lift * 0.25))))
+            sh_x, sh_y = view.pt((cx + lift * 0.28, cy + 5 + lift * 0.25))
+            surface.blit(shadow_copy, shadow_copy.get_rect(center=(int(sh_x), int(sh_y))))
 
         draw_y = cy - lift
         if abs(scale - 1.0) > 0.01 or alpha < 255:
-            w = max(4, int(round(sprite.get_width() * scale)))
-            h = max(4, int(round(sprite.get_height() * scale)))
+            min_side = view.u(4)
+            w = max(min_side, int(round(sprite.get_width() * scale)))
+            h = max(min_side, int(round(sprite.get_height() * scale)))
             scaled = pygame.transform.smoothscale(sprite, (w, h))
             if alpha < 255:
                 scaled.set_alpha(max(0, min(255, int(alpha))))
-            sx = int(round(cx - ax * scale))
-            sy = int(round(draw_y - ay * scale))
+            px, py = view.pt((cx, draw_y))
+            sx = int(round(px - ax * scale))
+            sy = int(round(py - ay * scale))
             surface.blit(scaled, (sx, sy))
         else:
-            surface.blit(sprite, (int(round(cx - ax)), int(round(draw_y - ay))))
+            bx, by = view.at((cx, draw_y))
+            surface.blit(sprite, (bx - ax, by - ay))
 
     def _draw_jump_paths(self, surface, pal):
         """Draw visible multi-jump arrows, waypoints, and jumped-piece markers."""
@@ -1120,16 +1194,17 @@ class Game(common.BaseGame):
                     later_waypoints.add(b)
 
         # Mark enemy pieces along the jump path with a crisp diamond reticle.
+        line_w = view.u(2)
         for sq in jumped_enemies:
-            cx, cy = self._square_center(sq)
-            r = 16
+            cx, cy = view.at(self._square_center(sq))
+            r = view.u(16)
             diamond = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
-            pygame.draw.polygon(surface, pal["forced"], diamond, width=2)
+            pygame.draw.polygon(surface, pal["forced"], diamond, width=line_w)
 
         # Mark subsequent multi-jump landing squares as smaller hollow waypoints.
         for sq in later_waypoints:
-            center = self._square_center(sq)
-            pygame.draw.aacircle(surface, pal["forced"], center, 9, width=2)
+            center = view.at(self._square_center(sq))
+            pygame.draw.aacircle(surface, pal["forced"], center, view.u(9), width=line_w)
 
     def _draw_forced_capture_hints(self, surface, pal, movable):
         """When a capture is forced and no piece is selected yet, mark jumpable enemies."""
@@ -1149,9 +1224,10 @@ class Game(common.BaseGame):
 
     def _draw_target_markers(self, surface, pal, targets, forced, hover_sq):
         """Draw shape-distinct markers for quiet moves (dot) vs captures (diamond ring)."""
+        line_w = view.u(2)
         for target_sq in targets:
             rect = self._square_rect(target_sq[0], target_sq[1])
-            cx, cy = rect.center
+            cx, cy = view.at(rect.center)
             is_hovered = target_sq == hover_sq
 
             if forced:
@@ -1160,23 +1236,27 @@ class Game(common.BaseGame):
                 self._fill_square_tint(surface, rect, tint)
                 _draw_corner_brackets(surface, rect.inflate(-10, -10), col, arm=12, width=3 if is_hovered else 2)
                 # Distinct diamond target glyph for captures (never colour alone).
-                r = 11 if is_hovered else 9
+                r = view.u(11 if is_hovered else 9)
                 diamond = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
                 pygame.draw.polygon(surface, col, diamond)
-                pygame.draw.polygon(surface, common.BG, diamond, width=2)
+                pygame.draw.polygon(surface, common.BG, diamond, width=line_w)
             else:
                 col = pal["legal"]
                 if is_hovered:
                     self._fill_square_tint(surface, rect, (*col, 34))
                 # Soft halo ring + crisp central dot for quiet diagonal steps.
                 dot_r = 10 if is_hovered else 8
-                pygame.draw.aacircle(surface, col, (cx, cy), dot_r + 6, width=2)
-                pygame.draw.aacircle(surface, common.BG, (cx, cy), dot_r + 2)
-                pygame.draw.aacircle(surface, col, (cx, cy), dot_r)
+                pygame.draw.aacircle(surface, col, (cx, cy), view.u(dot_r + 6), width=line_w)
+                pygame.draw.aacircle(surface, common.BG, (cx, cy), view.u(dot_r + 2))
+                pygame.draw.aacircle(surface, col, (cx, cy), view.u(dot_r))
 
     def _draw_piece_hints(self, surface, pal, movable, forced, hover_sq):
         """Gently hint movable pieces (and clearly flag forced captures or winners)."""
         pulse = 0.72 if motion.is_reduced() else (0.55 + 0.45 * math.sin(self._fx_time * 3.8))
+        halo_r = view.u(36)
+        ring_r = view.u(31)
+        thin = view.u(1)
+        bold = view.u(2)
 
         for row in range(BOARD_SIZE):
             for col in range(BOARD_SIZE):
@@ -1185,16 +1265,18 @@ class Game(common.BaseGame):
                     continue
                 sq = (row, col)
                 center = self._square_center(sq)
+                center_px = view.at(center)
 
                 # Highlight winning pieces on game over with a golden ring + diamond pip.
                 if self.over and self.winner is not None and piece_owner(piece) == self.winner:
-                    halo = effects.glow(36, pal["win_ring"], alpha=78)
-                    surface.blit(halo, halo.get_rect(center=center))
-                    pygame.draw.aacircle(surface, pal["win_ring"], center, 31, width=2)
-                    bx, by = center[0] + 22, center[1] - 22
-                    star = [(bx, by - 6), (bx + 5, by), (bx, by + 6), (bx - 5, by)]
+                    halo = effects.glow(halo_r, pal["win_ring"], alpha=78)
+                    surface.blit(halo, halo.get_rect(center=center_px))
+                    pygame.draw.aacircle(surface, pal["win_ring"], center_px, ring_r, width=bold)
+                    bx, by = view.at((center[0] + 22, center[1] - 22))
+                    rx, ry = view.u(5), view.u(6)
+                    star = [(bx, by - ry), (bx + rx, by), (bx, by + ry), (bx - rx, by)]
                     pygame.draw.polygon(surface, pal["win_ring"], star)
-                    pygame.draw.polygon(surface, common.BG, star, width=1)
+                    pygame.draw.polygon(surface, common.BG, star, width=thin)
                     continue
 
                 if sq not in movable or sq == self.selected:
@@ -1205,14 +1287,14 @@ class Game(common.BaseGame):
                     # Forced capture: warm terracotta glow (quantized alpha for cache hits) + corner brackets.
                     raw_alpha = 96 if is_hovered else (56 + 34 * pulse)
                     glow_alpha = int(round(raw_alpha / 16.0)) * 16
-                    halo = effects.glow(36, pal["forced"], alpha=glow_alpha)
-                    surface.blit(halo, halo.get_rect(center=center))
+                    halo = effects.glow(halo_r, pal["forced"], alpha=glow_alpha)
+                    surface.blit(halo, halo.get_rect(center=center_px))
                     rect = self._square_rect(row, col).inflate(-8, -8)
                     _draw_corner_brackets(surface, rect, pal["forced"], arm=10, width=2)
                 else:
                     # Quiet gentle hint: subtle thin ring under movable pieces.
                     ring_col = pal["legal"] if is_hovered else effects.mix(common.MUTED, pal["legal"], 0.45 + 0.25 * pulse)
-                    pygame.draw.aacircle(surface, ring_col, center, 31, width=2 if is_hovered else 1)
+                    pygame.draw.aacircle(surface, ring_col, center_px, ring_r, width=bold if is_hovered else thin)
 
     def draw_board(self, surface):
         """Draw the fine slate board, highlights, jump paths, pieces, and animations."""
@@ -1220,18 +1302,21 @@ class Game(common.BaseGame):
         movable = self._movable_squares()
         targets = {} if (self.over or self._is_animating()) else self._current_target_map()
         forced = self._forced_capture_active()
-        hover_sq = None if (self.over or self.is_ai_turn() or self._is_animating()) else self._pos_to_square(pygame.mouse.get_pos())
+        hover_sq = None if (self.over or self.is_ai_turn() or self._is_animating()) else self._pos_to_square(view.mouse())
 
         # 1. Blit cached fine slate board surface.
-        surface.blit(_get_board_surface(), common.BOARD_AREA.topleft)
+        surface.blit(_get_board_surface(), view.rect(common.BOARD_AREA).topleft)
 
         # 2. Last move marker (subtle warm wash + tiny bottom-right wedge so it never collides with capture brackets).
         for idx, sq in enumerate(self.last_move_squares):
             rect = self._square_rect(sq[0], sq[1])
             self._fill_square_tint(surface, rect, pal["last_fill"])
             if idx == len(self.last_move_squares) - 1:
-                r_x, b_y = rect.right - 3, rect.bottom - 3
-                wedge = [(r_x, b_y), (r_x - 10, b_y), (r_x, b_y - 10)]
+                px = view.rect(rect)
+                inset = view.u(3)
+                leg = view.u(10)
+                r_x, b_y = px.right - inset, px.bottom - inset
+                wedge = [(r_x, b_y), (r_x - leg, b_y), (r_x, b_y - leg)]
                 pygame.draw.polygon(surface, pal["last_edge"], wedge)
 
         # 3. Selected square subtle highlight and corner brackets.
