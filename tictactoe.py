@@ -192,10 +192,11 @@ def choose_ai_move(board, ai_mark, difficulty, stop=None):
 
 import effects
 import motion
+import view
 
 # Layout measurements inside common.BOARD_AREA (600 x 600).
 BOARD_PADDING = 24
-CELL_SIZE = (common.BOARD_AREA.width - 2 * BOARD_PADDING) // 3  # 184 pixels
+CELL_SIZE = (common.BOARD_AREA.width - 2 * BOARD_PADDING) // 3  # 184 design units
 GRID_LEFT = common.BOARD_AREA.left + BOARD_PADDING
 GRID_TOP = common.BOARD_AREA.top + BOARD_PADDING
 
@@ -217,11 +218,13 @@ class Game(common.BaseGame):
     HAS_DIFFICULTY = True
 
     def __init__(self, mode, difficulty=common.EASY):
-        # Cached carved slab and finished mark sprites (rebuilt on theme change).
+        # Cached carved slab and finished mark sprites (rebuilt on theme or size change).
         self._slab_surface = None
         self._slab_theme = None
+        self._slab_size = None
         self._mark_cache = {}
         self._mark_theme = None
+        self._mark_size = None
         super().__init__(mode, difficulty)
 
     def new_round(self):
@@ -266,7 +269,7 @@ class Game(common.BaseGame):
         return pygame.Rect(x, y, CELL_SIZE, CELL_SIZE)
 
     def _cell_at_pos(self, pos):
-        """Convert a pixel (x, y) position to a cell index 0..8, or None if outside."""
+        """Convert a design (x, y) position to a cell index 0..8, or None if outside."""
         x, y = pos
         col = (x - GRID_LEFT) // CELL_SIZE
         row = (y - GRID_TOP) // CELL_SIZE
@@ -385,7 +388,7 @@ class Game(common.BaseGame):
     def draw_board(self, surface):
         """Draw the carved stone slab, cell feedback, animated marks, and win light."""
         self._ensure_slab()
-        surface.blit(self._slab_surface, common.BOARD_AREA.topleft)
+        surface.blit(self._slab_surface, view.rect(common.BOARD_AREA).topleft)
 
         can_act = (
             not self.over
@@ -423,44 +426,49 @@ class Game(common.BaseGame):
     # --- Cached carved slab ---
 
     def _ensure_slab(self):
-        """Build the carved slate board once per theme so every frame stays fast."""
-        if self._slab_surface is not None and self._slab_theme == common.CURRENT_THEME:
+        """Build the carved slate board once per theme and window size so every frame stays fast."""
+        if (
+            self._slab_surface is not None
+            and self._slab_theme == common.CURRENT_THEME
+            and self._slab_size == view.size
+        ):
             return
 
-        width, height = common.BOARD_AREA.size
-        slab = pygame.Surface((width, height), pygame.SRCALPHA)
+        board_px = view.rect(common.BOARD_AREA)
+        slab = pygame.Surface(board_px.size, pygame.SRCALPHA)
         high_contrast = common.CURRENT_THEME == "contrast"
 
         # Carved stone slab resting inside the tabletop card with a clean margin.
-        slab_rect = pygame.Rect(10, 10, width - 20, height - 20)
+        slab_rect = view.rect(common.BOARD_AREA.inflate(-20, -20)).move(-board_px.left, -board_px.top)
         slab_base = common.SURFACE if high_contrast else effects.mix(common.SURFACE, common.SURFACE_LIGHT, 0.36)
         slab_top = effects.lighter(slab_base, 0.08)
         slab_bot = effects.darker(slab_base, 0.14)
+        radius = view.u(14)
 
         # Subtle ground shadow under the stone slab so it sits naturally on the table.
-        shadow = effects.soft_shadow(slab_rect.size, 14, blur=8, alpha=95)
-        slab.blit(shadow, (slab_rect.left - 7, slab_rect.top - 5))
+        shadow_blur = view.u(8)
+        shadow = effects.soft_shadow(slab_rect.size, radius, blur=shadow_blur, alpha=95)
+        slab.blit(shadow, (slab_rect.left - shadow_blur + view.u(1), slab_rect.top - shadow_blur + view.u(3)))
 
-        body = effects.vertical_gradient(slab_rect.size, slab_top, slab_bot, radius=14)
+        body = effects.vertical_gradient(slab_rect.size, slab_top, slab_bot, radius=radius)
         slab.blit(body, slab_rect.topleft)
 
         # Delicate top-left bevel catch-light without creating a double white box.
         bevel_col = effects.lighter(slab_base, 0.24) if high_contrast else effects.lighter(slab_base, 0.16)
-        pygame.draw.rect(slab, bevel_col, slab_rect, width=1, border_radius=14)
+        pygame.draw.rect(slab, bevel_col, slab_rect, width=view.u(1), border_radius=radius)
 
-        # Carve nine shallow recessed cells into the slab.
+        # Carve nine shallow recessed cells into the slab (aligned to each cell's pixel rect).
         for index in range(9):
-            row, col = index // 3, index % 3
-            cell_x = BOARD_PADDING + col * CELL_SIZE
-            cell_y = BOARD_PADDING + row * CELL_SIZE
-            well = pygame.Rect(cell_x, cell_y, CELL_SIZE, CELL_SIZE).inflate(-18, -18)
+            well_design = self._cell_rect(index).inflate(-18, -18)
+            well = view.rect(well_design).move(-board_px.left, -board_px.top)
             self._carve_well(slab, well, slab_base, high_contrast)
 
         self._slab_surface = slab
         self._slab_theme = common.CURRENT_THEME
+        self._slab_size = view.size
 
     def _carve_well(self, surface, well, slab_base, high_contrast):
-        """Draw one shallow recessed stone well with top-left inner shadow."""
+        """Draw one shallow recessed stone well (pixel rect) with top-left inner shadow."""
         # Top of a recessed well sits in shadow; bottom catches ambient light.
         if high_contrast:
             well_top = common.BG
@@ -469,12 +477,15 @@ class Game(common.BaseGame):
             well_top = effects.darker(slab_base, 0.36)
             well_bot = effects.darker(slab_base, 0.16)
 
+        thin = view.u(1)
+        radius = view.u(14)
+
         # Subtle raised lip catch-light on the lower-right outer rim of the well.
         lip_col = common.BORDER if high_contrast else effects.lighter(slab_base, 0.14)
-        pygame.draw.rect(surface, lip_col, well.move(1, 1), border_radius=15)
+        pygame.draw.rect(surface, lip_col, well.move(thin, thin), border_radius=view.u(15))
 
         # Recessed floor gradient.
-        floor = effects.vertical_gradient(well.size, well_top, well_bot, radius=14)
+        floor = effects.vertical_gradient(well.size, well_top, well_bot, radius=radius)
         surface.blit(floor, well.topleft)
 
         # Soft inner shadow along the upper-left wall of the recess.
@@ -483,18 +494,24 @@ class Game(common.BaseGame):
             inner_shade,
             (0, 0, 0, 90 if not high_contrast else 120),
             (0, 0, well.width, well.height),
-            width=4,
-            border_radius=14,
+            width=view.u(4),
+            border_radius=radius,
         )
         # Mask out the bottom-right side so shadow sits only on top and left.
+        cut_shift = view.u(3)
         cut = pygame.Surface(well.size, pygame.SRCALPHA)
-        pygame.draw.rect(cut, (255, 255, 255, 255), (0, 0, well.width - 3, well.height - 3), border_radius=12)
-        inner_shade.blit(cut, (3, 3), special_flags=pygame.BLEND_RGBA_SUB)
+        pygame.draw.rect(
+            cut,
+            (255, 255, 255, 255),
+            (0, 0, max(1, well.width - cut_shift), max(1, well.height - cut_shift)),
+            border_radius=view.u(12),
+        )
+        inner_shade.blit(cut, (cut_shift, cut_shift), special_flags=pygame.BLEND_RGBA_SUB)
         surface.blit(inner_shade, well.topleft)
 
         # Quiet hairline rim to keep wells crisp in High Contrast mode.
         rim_col = common.BORDER if high_contrast else effects.darker(slab_base, 0.45)
-        pygame.draw.rect(surface, rim_col, well, width=1, border_radius=14)
+        pygame.draw.rect(surface, rim_col, well, width=thin, border_radius=radius)
 
     # --- Cell overlays (hover, last move, win frame) ---
 
@@ -509,42 +526,47 @@ class Game(common.BaseGame):
     def _draw_hover_well(self, surface, cell_rect, well):
         """Highlight an empty hovered well with a quiet tint, corner ticks, and ghost mark."""
         colour = common.PLAYER_COLOURS[self.current]
+        well_px = view.rect(well)
+        cell_px = view.rect(cell_rect)
+        radius = view.u(14)
 
         # Soft tinted wash inside the shallow well.
-        wash = pygame.Surface(well.size, pygame.SRCALPHA)
-        pygame.draw.rect(wash, (*colour, 22), (0, 0, well.width, well.height), border_radius=14)
-        pygame.draw.rect(wash, (*colour, 95), (0, 0, well.width, well.height), width=1, border_radius=14)
-        surface.blit(wash, well.topleft)
+        wash = pygame.Surface(well_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(wash, (*colour, 22), (0, 0, well_px.width, well_px.height), border_radius=radius)
+        pygame.draw.rect(wash, (*colour, 95), (0, 0, well_px.width, well_px.height), width=view.u(1), border_radius=radius)
+        surface.blit(wash, well_px.topleft)
 
         # Small corner dots give a non-colour shape cue that the cell is playable.
+        dot_r = view.u(3)
         for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
             px = well.centerx + dx * (well.width // 2 - 14)
             py = well.centery + dy * (well.height // 2 - 14)
-            pygame.draw.aacircle(surface, (*colour, 140), (px, py), 3)
+            pygame.draw.aacircle(surface, (*colour, 140), view.at((px, py)), dot_r)
 
         # Faint ghost of the mark that will be placed here.
-        sprite = self._get_mark_sprite(self._current_mark(), dimmed=False).copy()
+        sprite = self._get_mark_sprite(self._current_mark(), dimmed=False, size=cell_px.size).copy()
         sprite.set_alpha(68)
-        surface.blit(sprite, cell_rect.topleft)
+        surface.blit(sprite, cell_px.topleft)
 
     def _draw_last_move_dot(self, surface, well, mark):
         """Show a subtle shape marker (corner ring + dot) on the most recent move."""
         colour = common.P1_COLOUR if mark == X else common.P2_COLOUR
-        cx = well.right - 16
-        cy = well.bottom - 16
-        pygame.draw.aacircle(surface, effects.lighter(colour, 0.25), (cx, cy), 4)
-        pygame.draw.aacircle(surface, common.MUTED, (cx, cy), 7, width=1)
+        center = view.at((well.right - 16, well.bottom - 16))
+        pygame.draw.aacircle(surface, effects.lighter(colour, 0.25), center, view.u(4))
+        pygame.draw.aacircle(surface, common.MUTED, center, view.u(7), width=view.u(1))
 
     def _draw_win_well(self, surface, well):
         """Give each winning cell a calm warm halo and subtle shaped corner brackets."""
         win_col = common.P1_COLOUR if self.winner == 0 else common.P2_COLOUR
-        wash = pygame.Surface(well.size, pygame.SRCALPHA)
-        pygame.draw.rect(wash, (*win_col, 24), (0, 0, well.width, well.height), border_radius=14)
+        well_px = view.rect(well)
+        wash = pygame.Surface(well_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(wash, (*win_col, 24), (0, 0, well_px.width, well_px.height), border_radius=view.u(14))
         # Subtle corner marks distinguish winning cells by shape as well as colour.
-        inset = 12
-        arm = 13
+        inset = view.u(12)
+        arm = view.u(13)
+        line_w = view.u(2)
         col = (*effects.lighter(win_col, 0.35), 185)
-        w, h = well.size
+        w, h = well_px.size
         corners = (
             ((inset, inset + arm), (inset, inset), (inset + arm, inset)),
             ((w - inset - arm, inset), (w - inset, inset), (w - inset, inset + arm)),
@@ -552,18 +574,23 @@ class Game(common.BaseGame):
             ((w - inset - arm, h - inset), (w - inset, h - inset), (w - inset, h - inset - arm)),
         )
         for pts in corners:
-            pygame.draw.lines(wash, col, False, pts, 2)
-        surface.blit(wash, well.topleft)
+            pygame.draw.lines(wash, col, False, pts, line_w)
+        surface.blit(wash, well_px.topleft)
 
     # --- Dimensional supersampled X and O drawing ---
 
-    def _get_mark_sprite(self, mark, dimmed=False):
+    def _get_mark_sprite(self, mark, dimmed=False, size=None):
         """Return a cached, 2x supersampled dimensional X or O sprite for one cell."""
-        if self._mark_theme != common.CURRENT_THEME:
+        if self._mark_theme != common.CURRENT_THEME or self._mark_size != view.size:
             self._mark_cache.clear()
             self._mark_theme = common.CURRENT_THEME
+            self._mark_size = view.size
 
-        key = (mark, dimmed)
+        if size is None:
+            cell_px = view.u(CELL_SIZE)
+            size = (cell_px, cell_px)
+
+        key = (mark, dimmed, size)
         cached = self._mark_cache.get(key)
         if cached is not None:
             return cached
@@ -572,12 +599,13 @@ class Game(common.BaseGame):
         colour = effects.mix(base_colour, common.SURFACE, 0.54) if dimmed else base_colour
 
         # Render at 2x resolution and smoothscale down for silky anti-aliased edges.
-        big_size = CELL_SIZE * 2
-        big = pygame.Surface((big_size, big_size), pygame.SRCALPHA)
-        big_rect = pygame.Rect(0, 0, big_size, big_size)
-        self._paint_mark(big, big_rect, mark, colour, progress=1.0, scale=2, dimmed=dimmed)
+        w, h = size
+        big_w, big_h = w * 2, h * 2
+        big = pygame.Surface((big_w, big_h), pygame.SRCALPHA)
+        big_rect = pygame.Rect(0, 0, big_w, big_h)
+        self._paint_mark(big, big_rect, mark, colour, progress=1.0, scale=2 * view.scale, dimmed=dimmed)
 
-        sprite = pygame.transform.smoothscale(big, (CELL_SIZE, CELL_SIZE))
+        sprite = pygame.transform.smoothscale(big, (w, h))
         if dimmed:
             sprite.set_alpha(145)
         self._mark_cache[key] = sprite
@@ -585,10 +613,11 @@ class Game(common.BaseGame):
 
     def _draw_placed_mark(self, surface, index, mark, rect, dimmed):
         """Draw either the cached settled mark or its live stroke-by-stroke animation."""
+        cell_px = view.rect(rect)
         tween = self.mark_tweens.get(index)
         if tween is None or tween.done:
-            sprite = self._get_mark_sprite(mark, dimmed=dimmed)
-            surface.blit(sprite, rect.topleft)
+            sprite = self._get_mark_sprite(mark, dimmed=dimmed, size=cell_px.size)
+            surface.blit(sprite, cell_px.topleft)
             return
 
         # Stroke runs across the first 84% of the tween; final 16% gently settles.
@@ -604,21 +633,23 @@ class Game(common.BaseGame):
 
         colour = common.P1_COLOUR if mark == X else common.P2_COLOUR
         if stroke_t >= 0.999 and abs(settle_scale - 1.0) > 0.002:
-            base = self._get_mark_sprite(mark, dimmed=dimmed)
-            scaled_size = int(round(CELL_SIZE * settle_scale))
-            scaled = pygame.transform.smoothscale(base, (scaled_size, scaled_size))
-            surface.blit(scaled, scaled.get_rect(center=rect.center))
+            base = self._get_mark_sprite(mark, dimmed=dimmed, size=cell_px.size)
+            scaled_w = max(1, int(round(cell_px.width * settle_scale)))
+            scaled_h = max(1, int(round(cell_px.height * settle_scale)))
+            scaled = pygame.transform.smoothscale(base, (scaled_w, scaled_h))
+            surface.blit(scaled, scaled.get_rect(center=cell_px.center))
             return
 
         # Live stroke-by-stroke rendering onto the cell.
-        self._paint_mark(surface, rect, mark, colour, progress=stroke_t, scale=1, dimmed=dimmed)
+        self._paint_mark(surface, cell_px, mark, colour, progress=stroke_t, scale=view.scale, dimmed=dimmed)
 
     def _paint_mark(self, surface, rect, mark, colour, progress, scale=1, dimmed=False):
-        """Paint a shaded, dimensional X or O with top-left studio lighting."""
+        """Paint a shaded, dimensional X or O onto a pixel rect with top-left studio lighting."""
         if progress <= 0.0:
             return
 
-        stroke = MARK_STROKE * scale
+        stroke = max(1, int(round(MARK_STROKE * scale)))
+        inset = MARK_INSET * scale
         shadow_col = (0, 0, 0, 75 if dimmed else 125)
         under_col = effects.darker(colour, 0.38)
         body_col = effects.darker(colour, 0.06)
@@ -627,16 +658,16 @@ class Game(common.BaseGame):
         paint_fn = self._paint_x_layer if mark == X else self._paint_o_layer
 
         # 1. Grounded drop shadow and lower-right bevel underside.
-        paint_fn(surface, rect, shadow_col, progress, stroke, offset=(3 * scale, 5 * scale), inset=MARK_INSET * scale)
-        paint_fn(surface, rect, under_col, progress, stroke, offset=(1 * scale, 2 * scale), inset=MARK_INSET * scale)
+        paint_fn(surface, rect, shadow_col, progress, stroke, offset=(3 * scale, 5 * scale), inset=inset)
+        paint_fn(surface, rect, under_col, progress, stroke, offset=(1 * scale, 2 * scale), inset=inset)
         # 2. Main moulded body.
-        paint_fn(surface, rect, body_col, progress, stroke, offset=(0, 0), inset=MARK_INSET * scale)
+        paint_fn(surface, rect, body_col, progress, stroke, offset=(0, 0), inset=inset)
 
         # 3. Directional top-left satin sheen and specular ridge (stronger toward top-left).
         shine = pygame.Surface(rect.size, pygame.SRCALPHA)
         local_rect = pygame.Rect(0, 0, rect.width, rect.height)
-        paint_fn(shine, local_rect, satin_col, progress, max(3, int(stroke * 0.56)), offset=(-1 * scale, -1 * scale), inset=MARK_INSET * scale)
-        paint_fn(shine, local_rect, glint_col, progress, max(2, int(stroke * 0.22)), offset=(-2 * scale, -2 * scale), inset=(MARK_INSET + 1) * scale)
+        paint_fn(shine, local_rect, satin_col, progress, max(1, int(stroke * 0.56)), offset=(-1 * scale, -1 * scale), inset=inset)
+        paint_fn(shine, local_rect, glint_col, progress, max(1, int(stroke * 0.22)), offset=(-2 * scale, -2 * scale), inset=(MARK_INSET + 1) * scale)
         # Fade highlight from top to bottom so light reads clearly from top-left.
         fade = effects.vertical_gradient(rect.size, (255, 255, 255), (90, 90, 90))
         shine.blit(fade, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
@@ -646,7 +677,7 @@ class Game(common.BaseGame):
         """Draw one shaded stroke pass of X; progress 0..1 animates both diagonals."""
         cx = rect.centerx + offset[0]
         cy = rect.centery + offset[1]
-        half = rect.width // 2 - inset
+        half = min(rect.width, rect.height) // 2 - inset
 
         # First stroke: top-left to bottom-right (progress 0.0 -> 0.5).
         first_t = min(1.0, progress / 0.5)
@@ -665,15 +696,22 @@ class Game(common.BaseGame):
         """Draw one shaded pass of O; progress 0..1 sweeps clockwise from the top."""
         cx = rect.centerx + offset[0]
         cy = rect.centery + offset[1]
-        radius = rect.width // 2 - inset
-        half_stroke = max(1, stroke // 2)
+        radius = min(rect.width, rect.height) // 2 - inset
+        stroke_px = max(1, int(round(stroke)))
+        half_stroke = max(1, stroke_px // 2)
 
         if progress >= 0.999:
-            pygame.draw.circle(surface, colour, (int(cx), int(cy)), int(radius + half_stroke), width=int(stroke))
+            pygame.draw.circle(
+                surface,
+                colour,
+                (int(round(cx)), int(round(cy))),
+                max(1, int(round(radius + half_stroke))),
+                width=stroke_px,
+            )
             return
 
         # Stamp closely spaced circles along the sweep arc for a smooth rounded end.
-        steps = max(2, int(72 * progress))
+        steps = max(2, int(72 * max(1.0, view.scale) * progress))
         start_angle = -math.pi / 2.0
         sweep = math.tau * progress
         for i in range(steps + 1):
@@ -707,14 +745,16 @@ class Game(common.BaseGame):
         win_col = common.P1_COLOUR if self.winner == 0 else common.P2_COLOUR
         core_col = effects.lighter(win_col, 0.88)
         mid_col = effects.lighter(win_col, 0.38)
+        start_px = view.pt(start)
+        end_px = view.pt(current_end)
 
         # Layered light beam: wide soft aura, glowing mid beam, bright incandescent core.
-        effects.rounded_line(surface, (*win_col, 48), start, current_end, 30)
-        effects.rounded_line(surface, (*mid_col, 140), start, current_end, 15)
-        effects.rounded_line(surface, core_col, start, current_end, 6)
+        effects.rounded_line(surface, (*win_col, 48), start_px, end_px, view.u(30))
+        effects.rounded_line(surface, (*mid_col, 140), start_px, end_px, view.u(15))
+        effects.rounded_line(surface, core_col, start_px, end_px, view.u(6))
 
         # Soft radial blooms at the start and leading tip of the light stroke.
-        end_glow = effects.glow(28, core_col, alpha=115)
-        surface.blit(end_glow, end_glow.get_rect(center=(int(current_end[0]), int(current_end[1]))))
-        start_glow = effects.glow(22, win_col, alpha=80)
-        surface.blit(start_glow, start_glow.get_rect(center=(int(start[0]), int(start[1]))))
+        end_glow = effects.glow(view.u(28), core_col, alpha=115)
+        surface.blit(end_glow, end_glow.get_rect(center=(int(end_px[0]), int(end_px[1]))))
+        start_glow = effects.glow(view.u(22), win_col, alpha=80)
+        surface.blit(start_glow, start_glow.get_rect(center=(int(start_px[0]), int(start_px[1]))))
