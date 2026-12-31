@@ -44,8 +44,9 @@ Every game file follows the same clean two-part structure:
 
 | File | Role |
 |---|---|
-| `main.py` | Entry point. Contains `GAMES`, `_draw_icon`, and `App`. Opens the `1000 x 720` window, runs the `60` FPS main loop (`App.run`), draws the 3×2 main menu and the mode/difficulty setup screen, dynamically imports the chosen game with `importlib.import_module`, and safely closes games on exit. |
+| `main.py` | Entry point. Contains `GAMES`, `_draw_icon`, and `App`. Opens a sharp borderless full-screen window (see section 11), runs the `60` FPS main loop (`App.run`), draws the 3×2 main menu and the mode/difficulty setup screen, dynamically imports the chosen game with `importlib.import_module`, and safely closes games on exit. |
 | `common.py` | Shared code used by `main.py` and all six games: window/layout constants (`WIDTH`, `HEIGHT`, `FPS`, `BOARD_AREA`, `PANEL`), mode/difficulty constants (`MODE_2P`, `MODE_AI`, `EASY`, `HARD`), colour palette, cached font/text helpers (`get_font`, `draw_text`, `_wrap_text`), clickable `Button`, eased animation helper `Tween`, background thread runner (`SearchStopped`, `_AIJob`, `AIWorker`), and the parent class `BaseGame`. |
+| `view.py` | The one scale used for everything on screen. Turns 1280 x 720 design units into real pixels for drawing, and mouse pixels back into design units (see section 11). |
 | `sounds.py` | Builds all seven sound effects (`click`, `move`, `capture`, `dice`, `win`, `lose`, `draw`) mathematically in Python using only `math` and `array` — no `.wav` or `.mp3` files. Exposes `init()`, `play(name)`, `toggle_mute()`, and `is_muted()`. |
 | `tictactoe.py` | Tic Tac Toe on a 3×3 board stored as a 9-element list (`EMPTY`, `X`, `O`). Rules (`new_board`, `legal_moves`, `check_winner`, `is_full`), full `minimax` with alpha-beta pruning (`best_move` for Hard, `easy_move` for Easy), and `Game(BaseGame)` with hover previews, animated `X`/`O` strokes, and an animated winning line. |
 | `draughts.py` | English Draughts (Checkers) on an 8×8 board using dark squares only. Enforces forced captures, multi-jumps by the same piece, crowning that ends the turn, king movement in all 4 diagonal directions, win when the opponent has no pieces or no legal moves, and draws by threefold repetition or the 40-move (80-ply) no-progress rule (`DRAW_MOVE_LIMIT = 40`, `DRAW_PLY_LIMIT = 80`). Includes `evaluate_board`, `order_moves`, `alpha_beta`, and iterative-deepening `choose_ai_move`. |
@@ -380,8 +381,8 @@ If our file were named `chess.py`, then `import chess` inside it (or in `main.py
 6. **Q: How do you test pygame code automatically without opening a window?**
    **A:** Each test sets `SDL_VIDEODRIVER=dummy` and `SDL_AUDIODRIVER=dummy` before importing `pygame`, draws onto an off-screen `pygame.Surface`, and sends synthetic `MOUSEBUTTONDOWN` / `KEYDOWN` events using `event.pos` and `event.key`.
 
-7. **Q: Why do all games check `event.pos` instead of calling `pygame.mouse.get_pos()` on a click?**
-   **A:** `event.pos` stores the exact pixel where the click happened and can be set directly by unit tests without moving the real OS cursor. (`pygame.mouse.get_pos()` is only used for visual hover highlighting while drawing.)
+7. **Q: Why do all games check `event.pos` instead of asking for the mouse position on a click?**
+   **A:** `event.pos` stores the exact point where the click happened (`App.handle_event` has already turned it into design units) and can be set directly by unit tests without moving the real OS cursor. (`view.mouse()` is only used for visual hover highlighting while drawing.)
 
 8. **Q: Why does `common.py` cache fonts in `_font_cache`?**
    **A:** Loading a system font from disk every frame (60 times a second) would waste CPU and slow the game down. `get_font(size, bold)` creates each `(size, bold)` font once and reuses it from `_font_cache`.
@@ -436,3 +437,27 @@ If our file were named `chess.py`, then `import chess` inside it (or in `main.py
 
 25. **Q: How does `snakes_ladders.py` handle zigzag numbering and the exact-roll rule?**
     **A:** `square_to_grid(square)` computes `row_from_bottom = (square - 1) // 10` and `offset = (square - 1) % 10`; even rows go left-to-right (`col = offset`) and odd rows go right-to-left (`col = 9 - offset`). In `move_result(position, roll)`, if `position + roll > 100`, it returns `(position, position)` so the token stays put until an exact roll lands on 100.
+
+---
+
+## 11. Sharp Full Screen (`view.py`)
+
+**The old problem.** `pygame.SCALED` drew one small 1280 x 720 picture and stretched it over the whole screen, so text and edges looked soft.
+
+**The fix.** Nothing finished is stretched any more. The program draws straight onto the real pixels of the monitor:
+
+1. **Real pixels.** `_use_real_pixels()` in `main.py` tells Windows the program is DPI aware *before* the window opens. Otherwise Windows itself would enlarge the window.
+2. **Borderless full screen.** `_create_window()` opens a window without a border at the monitor's own size. **F11** switches to a normal resizable window and back.
+3. **One scale.** `scale = min(width / 1280, height / 720)`. On a 1920 x 1080 screen it is 1.5.
+4. **Two kinds of numbers.** Rules, clicks and animations always use 1280 x 720 **design units**. Only the drawing code turns them into **pixels**: `view.u(length)`, `view.at(point)`, `view.rect(rectangle)`. `view.to_design(position)` turns a mouse position back.
+5. **Letters and pictures at their final size.** `get_font(15)` loads a 22-pixel font at scale 1.5. Boards, pieces and artwork are drawn big enough for the screen and kept in a cache. The caches are rebuilt when the window size changes.
+6. **Other screen shapes.** The background fills the whole window and the 1280 x 720 area (`view.frame`) sits in the centre, so there are no black bars.
+
+**Q: Why does pressing F11 not disturb a game?**
+**A:** The game never knows the window size. Its board, clicks and moving pieces are stored in design units; only the scale used for drawing changes.
+
+**Q: Why does `view.rect` round the edges and not the width?**
+**A:** Two neighbouring squares share an edge. Rounding that edge gives both the same pixel, so there is never a gap or an overlap.
+
+**Q: How do you leave the program without a title bar?**
+**A:** Press **Esc** twice in the lobby. The first press only shows a reminder, so one accidental press cannot close it.

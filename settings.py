@@ -1,4 +1,4 @@
-"""Persistent user preferences stored in a small JSON file beside the code.
+"""Persistent user preferences stored in a small JSON file beside the code (or beside GameHub.exe).
 
 A missing, broken, or read-only settings file never raises an error.
 Tests can point settings.PATH at a temporary file to stay isolated.
@@ -6,10 +6,21 @@ Tests can point settings.PATH at a temporary file to stay isolated.
 
 import json
 import os
+import sys
 import theme
 
-# Default file location beside the source files; tests may override this.
-PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+
+def _default_path():
+    """Return the settings file beside GameHub.exe when packaged, else beside the source files.
+
+    A packaged program unpacks its code into a temporary folder that is deleted on exit.
+    """
+    program = sys.executable if getattr(sys, "frozen", False) else __file__
+    return os.path.join(os.path.dirname(os.path.abspath(program)), "settings.json")
+
+
+# Default file location; tests may override this.
+PATH = _default_path()
 
 MAX_RECENT = 3
 

@@ -270,6 +270,11 @@ class TestMainApp(unittest.TestCase):
         finally:
             reloaded.close()
 
+    def test_packaged_settings_are_saved_beside_the_exe(self):
+        exe = os.path.join(self._tmpdir.name, "GameHub.exe")
+        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", exe):
+            self.assertEqual(settings._default_path(), os.path.join(self._tmpdir.name, "settings.json"))
+
     def test_transition_runs_and_finishes_smoothly(self):
         self._register_fake("tictactoe", "Tic Tac Toe", True)
         self.app.draw()
