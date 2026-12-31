@@ -10,7 +10,7 @@ import sounds
 
 GRID_SIZE = 10
 CELL_SIZE = 50
-BOARD_PIXEL_SIZE = GRID_SIZE * CELL_SIZE  # 500 x 500 pixels
+BOARD_PIXEL_SIZE = GRID_SIZE * CELL_SIZE  # 500 x 500 design units
 BOARD_LEFT = common.BOARD_AREA.left + (common.BOARD_AREA.width - BOARD_PIXEL_SIZE) // 2  # 90
 BOARD_TOP = common.BOARD_AREA.top + 6  # 96
 
@@ -131,7 +131,7 @@ def square_to_grid(square):
 
 
 def square_to_pixel(square):
-    """Return the center pixel (x, y) of square 1..100 inside BOARD_AREA."""
+    """Return the center (x, y) in design units of square 1..100 inside BOARD_AREA."""
     row, col = square_to_grid(square)
     x = BOARD_LEFT + col * CELL_SIZE + CELL_SIZE // 2
     y = BOARD_TOP + row * CELL_SIZE + CELL_SIZE // 2
@@ -165,6 +165,7 @@ def snake_curve_point(head_pos, tail_pos, t):
 
 import effects
 import motion
+import view
 
 # Three organic snake palettes (outline, main body, diamond spot, highlight).
 _SNAKE_PALETTES = (
@@ -244,10 +245,13 @@ class Game(common.BaseGame):
         self.rng = rng if rng is not None else random.Random()
         self._board_surface = None
         self._board_theme = None
+        self._board_size = None
         self._die_faces = {}
         self._die_theme = None
+        self._die_size = None
         self._pawn_cache = {}
         self._pawn_theme = None
+        self._pawn_size = None
         self.roll_button = common.Button(
             ROLL_BUTTON_RECT,
             "Roll Dice",
@@ -288,7 +292,7 @@ class Game(common.BaseGame):
         return not self.over and self.phase == "idle" and not self.is_ai_turn()
 
     def _token_rest_pos(self, player):
-        """Return the resting pixel position (x, y) for the given player."""
+        """Return the resting design position (x, y) for the given player."""
         square = self.positions[player]
         if square == 0:
             return START_SLOTS[player]
@@ -471,46 +475,67 @@ class Game(common.BaseGame):
     # --- Cached warm printed board (squares, ladders, snakes, numbers) ---
 
     def _ensure_board_cache(self):
-        """Pre-render the entire printed 10x10 board once per theme for fast frames."""
-        if self._board_surface is not None and self._board_theme == common.CURRENT_THEME:
+        """Pre-render the entire printed 10x10 board once per theme and window size."""
+        if (
+            self._board_surface is not None
+            and self._board_theme == common.CURRENT_THEME
+            and self._board_size == view.size
+        ):
             return
 
         pal = _board_palette()
         frame_pad = 6
-        full_size = BOARD_PIXEL_SIZE + frame_pad * 2
-        board = pygame.Surface((full_size, full_size), pygame.SRCALPHA)
+        frame_px = view.rect((
+            BOARD_LEFT - frame_pad,
+            BOARD_TOP - frame_pad,
+            BOARD_PIXEL_SIZE + frame_pad * 2,
+            BOARD_PIXEL_SIZE + frame_pad * 2,
+        ))
+        grid_px = view.rect((BOARD_LEFT, BOARD_TOP, BOARD_PIXEL_SIZE, BOARD_PIXEL_SIZE))
+        fw, fh = frame_px.size
+        gw, gh = grid_px.size
+        frame_rad = view.u(10)
+        board = pygame.Surface((fw, fh), pygame.SRCALPHA)
 
         # Warm wooden/printed outer border frame.
-        pygame.draw.rect(board, pal["frame"], (0, 0, full_size, full_size), border_radius=10)
-        pygame.draw.rect(board, pal["frame_edge"], (0, 0, full_size, full_size), width=2, border_radius=10)
+        pygame.draw.rect(board, pal["frame"], (0, 0, fw, fh), border_radius=frame_rad)
+        pygame.draw.rect(board, pal["frame_edge"], (0, 0, fw, fh), width=view.u(2), border_radius=frame_rad)
 
         # 1. Warm printed grid of 100 softly varied squares.
-        grid = pygame.Surface((BOARD_PIXEL_SIZE, BOARD_PIXEL_SIZE), pygame.SRCALPHA)
+        grid = pygame.Surface((gw, gh), pygame.SRCALPHA)
         self._paint_printed_squares(grid, pal)
 
         # 2. Supersampled 2x artwork layer for wooden ladders and patterned snakes.
-        art_big = pygame.Surface((BOARD_PIXEL_SIZE * 2, BOARD_PIXEL_SIZE * 2), pygame.SRCALPHA)
-        self._paint_all_ladders(art_big, pal, scale=2)
-        self._paint_all_snakes(art_big, scale=2)
-        art = pygame.transform.smoothscale(art_big, (BOARD_PIXEL_SIZE, BOARD_PIXEL_SIZE))
+        art_scale = 2 * view.scale
+        art_big = pygame.Surface((gw * 2, gh * 2), pygame.SRCALPHA)
+        self._paint_all_ladders(art_big, pal, scale=art_scale)
+        self._paint_all_snakes(art_big, scale=art_scale)
+        art = pygame.transform.smoothscale(art_big, (gw, gh))
         grid.blit(art, (0, 0))
 
         # 3. Crisp numbers on top of snakes and ladders so numbers are never hidden.
         self._paint_square_numbers(grid, pal)
 
         # Thin classic double-rule inner print line.
-        pygame.draw.rect(grid, pal["grid"], (0, 0, BOARD_PIXEL_SIZE, BOARD_PIXEL_SIZE), width=1)
-        board.blit(grid, (frame_pad, frame_pad))
+        pygame.draw.rect(grid, pal["grid"], (0, 0, gw, gh), width=view.u(1))
+        board.blit(grid, (grid_px.left - frame_px.left, grid_px.top - frame_px.top))
 
         self._board_surface = board
         self._board_theme = common.CURRENT_THEME
+        self._board_size = view.size
 
     def _paint_printed_squares(self, grid, pal):
         """Fill the 100 squares with warm softly varied parchment tones and subtle motifs."""
         tones = pal["squares"]
+        grid_px = view.rect((BOARD_LEFT, BOARD_TOP, BOARD_PIXEL_SIZE, BOARD_PIXEL_SIZE))
+        thin = view.u(1)
+        arrow_w = view.u(2)
+        arrow_dx, arrow_dy = view.u(4), view.u(3)
+        arrow_off_x, arrow_off_y = view.u(12), view.u(10)
         for square in range(1, 101):
             row, col = square_to_grid(square)
-            rect = pygame.Rect(col * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE)
+            sq_design = (BOARD_LEFT + col * CELL_SIZE, BOARD_TOP + row * CELL_SIZE, CELL_SIZE, CELL_SIZE)
+            rect = view.rect(sq_design).move(-grid_px.left, -grid_px.top)
             if square == 1:
                 fill = pal["start"]
             elif square == 100:
@@ -521,29 +546,32 @@ class Game(common.BaseGame):
                 fill = tones[tone_idx]
             pygame.draw.rect(grid, fill, rect)
             # Subtle top-left paper highlight inside each square.
-            pygame.draw.line(grid, effects.lighter(fill, 0.14), rect.topleft, (rect.right - 1, rect.top), 1)
-            pygame.draw.rect(grid, pal["grid"], rect, width=1)
+            pygame.draw.line(grid, effects.lighter(fill, 0.14), rect.topleft, (rect.right - 1, rect.top), thin)
+            pygame.draw.rect(grid, pal["grid"], rect, width=thin)
 
             # Printed star watermark inside square 100 and tiny arrow at row turns.
             if square == 100:
                 self._paint_finish_star(grid, rect.center, pal["finish_ink"])
             elif square % 10 == 0 and square < 100:
-                cx, cy = rect.centerx + 12, rect.top + 10
-                pts = ((cx - 4, cy + 3), (cx, cy - 3), (cx + 4, cy + 3))
-                pygame.draw.lines(grid, pal["arrow"], False, pts, 2)
+                cx, cy = rect.centerx + arrow_off_x, rect.top + arrow_off_y
+                pts = ((cx - arrow_dx, cy + arrow_dy), (cx, cy - arrow_dy), (cx + arrow_dx, cy + arrow_dy))
+                pygame.draw.lines(grid, pal["arrow"], False, pts, arrow_w)
 
     def _paint_finish_star(self, surface, center, colour):
-        """Paint a subtle five-point star watermark on square 100."""
-        cx, cy = center[0] + 4, center[1] + 5
+        """Paint a subtle five-point star watermark on square 100 (center in pixels)."""
+        cx, cy = center[0] + view.u(4), center[1] + view.u(5)
+        outer_r = 13.0 * view.scale
+        inner_r = 5.5 * view.scale
         pts = []
         for i in range(10):
             angle = -math.pi / 2.0 + i * (math.pi / 5.0)
-            rad = 13.0 if i % 2 == 0 else 5.5
+            rad = outer_r if i % 2 == 0 else inner_r
             pts.append((cx + math.cos(angle) * rad, cy + math.sin(angle) * rad))
-        tint = pygame.Surface((40, 40), pygame.SRCALPHA)
-        local_pts = [(p[0] - cx + 20, p[1] - cy + 20) for p in pts]
+        half = view.u(20)
+        tint = pygame.Surface((half * 2, half * 2), pygame.SRCALPHA)
+        local_pts = [(p[0] - cx + half, p[1] - cy + half) for p in pts]
         pygame.draw.polygon(tint, (*colour, 52), local_pts)
-        surface.blit(tint, (int(cx - 20), int(cy - 20)))
+        surface.blit(tint, (int(cx - half), int(cy - half)))
 
     def _paint_all_ladders(self, surface, pal, scale=2):
         """Draw all wooden ladders with soft shadows on the supersampled art layer."""
@@ -588,32 +616,32 @@ class Game(common.BaseGame):
         sh_x, sh_y = 3.0 * scale, 4.0 * scale
         shadow_col = (20, 14, 8, 72)
         for a, b in rungs:
-            effects.rounded_line(surface, shadow_col, (a[0] + sh_x, a[1] + sh_y), (b[0] + sh_x, b[1] + sh_y), 4 * scale)
+            effects.rounded_line(surface, shadow_col, (a[0] + sh_x, a[1] + sh_y), (b[0] + sh_x, b[1] + sh_y), max(1, int(round(4 * scale))))
         for a, b in (rail_a, rail_b):
-            effects.rounded_line(surface, shadow_col, (a[0] + sh_x, a[1] + sh_y), (b[0] + sh_x, b[1] + sh_y), 5 * scale)
+            effects.rounded_line(surface, shadow_col, (a[0] + sh_x, a[1] + sh_y), (b[0] + sh_x, b[1] + sh_y), max(1, int(round(5 * scale))))
 
         # Wooden rungs (dark walnut edge, warm oak body, top highlight).
         for a, b in rungs:
-            effects.rounded_line(surface, pal["wood_dark"], a, b, 4.5 * scale)
-            effects.rounded_line(surface, pal["wood_mid"], a, b, 2.8 * scale)
+            effects.rounded_line(surface, pal["wood_dark"], a, b, max(1, int(round(4.5 * scale))))
+            effects.rounded_line(surface, pal["wood_mid"], a, b, max(1, int(round(2.8 * scale))))
             effects.rounded_line(
                 surface,
                 pal["wood_light"],
                 (a[0] - 0.5 * scale, a[1] - 0.8 * scale),
                 (b[0] - 0.5 * scale, b[1] - 0.8 * scale),
-                1.2 * scale,
+                max(1, int(round(1.2 * scale))),
             )
 
         # Wooden side rails with top-left wood catch-light.
         for a, b in (rail_a, rail_b):
-            effects.rounded_line(surface, pal["wood_dark"], a, b, 5.5 * scale)
-            effects.rounded_line(surface, pal["wood_mid"], a, b, 3.6 * scale)
+            effects.rounded_line(surface, pal["wood_dark"], a, b, max(1, int(round(5.5 * scale))))
+            effects.rounded_line(surface, pal["wood_mid"], a, b, max(1, int(round(3.6 * scale))))
             effects.rounded_line(
                 surface,
                 pal["wood_light"],
                 (a[0] - 0.8 * scale, a[1] - 0.8 * scale),
                 (b[0] - 0.8 * scale, b[1] - 0.8 * scale),
-                1.3 * scale,
+                max(1, int(round(1.3 * scale))),
             )
 
     def _paint_all_snakes(self, surface, scale=2):
@@ -629,8 +657,15 @@ class Game(common.BaseGame):
     def _paint_one_snake(self, surface, head_pos, tail_pos, palette, scale):
         """Paint one smooth tapered snake with drop shadow, dorsal diamonds, and eyes."""
         outline_col, body_col, spot_col, shine_col = palette
-        segments = 84
-        points = [snake_curve_point(head_pos, tail_pos, i / segments) for i in range(segments + 1)]
+        # Evaluate the S-curve in 2x design units so wave amplitude scales with the window.
+        base_scale = scale / 2.0
+        base_head = (head_pos[0] / base_scale, head_pos[1] / base_scale)
+        base_tail = (tail_pos[0] / base_scale, tail_pos[1] / base_scale)
+        segments = int(round(84 * max(1.0, view.scale)))
+        points = []
+        for i in range(segments + 1):
+            bx, by = snake_curve_point(base_head, base_tail, i / segments)
+            points.append((bx * base_scale, by * base_scale))
 
         def body_radius(t):
             # Full neck tapering cleanly to a fine pointed tail.
@@ -639,20 +674,20 @@ class Game(common.BaseGame):
         # 1. Soft drop shadow beneath the winding body.
         sh_x, sh_y = 2.6 * scale, 3.6 * scale
         for i in range(segments, -1, -1):
-            r = int(round(body_radius(i / segments) + 1.5 * scale))
+            r = max(1, int(round(body_radius(i / segments) + 1.5 * scale)))
             px = int(round(points[i][0] + sh_x))
             py = int(round(points[i][1] + sh_y))
             pygame.draw.circle(surface, (16, 12, 8, 52), (px, py), r)
 
         # 2. Dark outline silhouette from tail to head.
         for i in range(segments, -1, -1):
-            r = int(round(body_radius(i / segments) + 1.6 * scale))
+            r = max(1, int(round(body_radius(i / segments) + 1.6 * scale)))
             pt = (int(round(points[i][0])), int(round(points[i][1])))
             pygame.draw.circle(surface, outline_col, pt, r)
 
         # 3. Smooth main body fill + subtle top-left lit dorsal sheen.
         for i in range(segments, -1, -1):
-            r = int(round(body_radius(i / segments)))
+            r = max(1, int(round(body_radius(i / segments))))
             pt = (int(round(points[i][0])), int(round(points[i][1])))
             pygame.draw.circle(surface, body_col, pt, r)
             if r >= 3 * scale:
@@ -660,13 +695,14 @@ class Game(common.BaseGame):
                 pygame.draw.circle(surface, shine_col, hi_pt, max(1, int(round(r * 0.48))))
 
         # 4. Repeating diamond scale markings along the back.
-        for i in range(7, segments - 6, 7):
+        for k in range(7, 84 - 6, 7):
+            i = round(k * segments / 84)
             t = i / segments
             r = body_radius(t) * 0.56
             if r < 1.8 * scale:
                 continue
             cx, cy = points[i]
-            nx, ny = points[i - 1]
+            nx, ny = points[max(0, i - 1)]
             dx, dy = nx - cx, ny - cy
             dlen = math.hypot(dx, dy) or 1.0
             fx, fy = dx / dlen, dy / dlen
@@ -681,7 +717,8 @@ class Game(common.BaseGame):
 
         # 5. Sculpted almond-shaped snake head with eyes and delicate forked tongue.
         hx, hy = points[0]
-        nx, ny = points[4]
+        neck_idx = max(1, round(4 * segments / 84))
+        nx, ny = points[neck_idx]
         fdx, fdy = hx - nx, hy - ny
         flen = math.hypot(fdx, fdy) or 1.0
         fx, fy = fdx / flen, fdy / flen
@@ -713,22 +750,26 @@ class Game(common.BaseGame):
             surface,
             shine_col,
             (int(round(hx - 1.5 * scale)), int(round(hy - 1.5 * scale))),
-            int(round(3.8 * scale)),
+            max(1, int(round(3.8 * scale))),
         )
 
         # Expressive eyes with pupils and catchlights.
         for side in (-1, 1):
             ex = hx + fx * 2.5 * scale + px * 4.2 * scale * side
             ey = hy + fy * 2.5 * scale + py * 4.2 * scale * side
-            pygame.draw.circle(surface, outline_col, (int(round(ex)), int(round(ey))), int(round(3.1 * scale)))
-            pygame.draw.circle(surface, (252, 250, 240), (int(round(ex)), int(round(ey))), int(round(2.4 * scale)))
+            pygame.draw.circle(surface, outline_col, (int(round(ex)), int(round(ey))), max(1, int(round(3.1 * scale))))
+            pygame.draw.circle(surface, (252, 250, 240), (int(round(ex)), int(round(ey))), max(1, int(round(2.4 * scale))))
             pup = (int(round(ex + fx * 0.8 * scale)), int(round(ey + fy * 0.8 * scale)))
-            pygame.draw.circle(surface, (18, 20, 24), pup, int(round(1.3 * scale)))
+            pygame.draw.circle(surface, (18, 20, 24), pup, max(1, int(round(1.3 * scale))))
 
     def _paint_square_numbers(self, grid, pal):
-        """Draw crisp 14 px numbers on warm corner badges over all snakes and ladders."""
+        """Draw crisp square numbers on warm corner badges over all snakes and ladders."""
         font = common.get_font(14, bold=True)
         tones = pal["squares"]
+        pad_w = view.u(5)
+        pad_h = view.u(1)
+        pill_rad = view.u(4)
+        thin = view.u(1)
         for square in range(1, 101):
             row, col = square_to_grid(square)
             x = col * CELL_SIZE + 3
@@ -744,36 +785,36 @@ class Game(common.BaseGame):
                 base_tone = tones[((row * 3) + col) % len(tones)]
 
             # Tidy printed corner cartouche keeps every number 100% unobstructed.
-            pill_w = tw + 5
-            pill_h = th - 1
+            pill_w = tw + pad_w
+            pill_h = max(1, th - pad_h)
             pill_col = (*effects.lighter(base_tone, 0.28), pal["pill_alpha"])
             pill_rim = (*effects.darker(base_tone, 0.20), 150)
             pill = pygame.Surface((pill_w, pill_h), pygame.SRCALPHA)
-            pygame.draw.rect(pill, pill_col, (0, 0, pill_w, pill_h), border_radius=4)
-            pygame.draw.rect(pill, pill_rim, (0, 0, pill_w, pill_h), width=1, border_radius=4)
-            grid.blit(pill, (x - 1, y))
+            pygame.draw.rect(pill, pill_col, (0, 0, pill_w, pill_h), border_radius=pill_rad)
+            pygame.draw.rect(pill, pill_rim, (0, 0, pill_w, pill_h), width=thin, border_radius=pill_rad)
+            grid.blit(pill, view.at((x - 1, y)))
 
             text_col = pal["finish_ink"] if square == 100 else pal["ink"]
-            img = font.render(label, True, text_col)
-            grid.blit(img, (x + 1, y - 1))
+            common.draw_text(grid, label, 14, text_col, topleft=(x + 1, y - 1), bold=True)
 
     # --- Cached die and pawn sprites ---
 
     def _get_die_face(self, value):
         """Return a cached 2x supersampled sculpted ivory die face (1..6)."""
-        if self._die_theme != common.CURRENT_THEME:
+        if self._die_theme != common.CURRENT_THEME or self._die_size != view.size:
             self._die_faces.clear()
             self._die_theme = common.CURRENT_THEME
+            self._die_size = view.size
 
         cached = self._die_faces.get(value)
         if cached is not None:
             return cached
 
-        size = DICE_RECT.width
-        scale = 2
-        big = size * scale
+        size = view.u(DICE_RECT.width)
+        scale = 2 * view.scale
+        big = size * 2
         surf = pygame.Surface((big, big), pygame.SRCALPHA)
-        rad = 12 * scale
+        rad = int(round(12 * scale))
 
         # Warm ivory vertical gradient lit from top-left.
         top_col = (255, 254, 250) if common.CURRENT_THEME == "contrast" else (250, 246, 238)
@@ -782,19 +823,29 @@ class Game(common.BaseGame):
         surf.blit(body, (0, 0))
 
         # Subtle sculpted inner bevel: bright top-left rim, warm shaded outer edge.
-        pygame.draw.rect(surf, (255, 255, 255, 190), (2 * scale, 2 * scale, big - 4 * scale, big - 4 * scale), width=scale, border_radius=rad - 2)
-        pygame.draw.rect(surf, (132, 122, 108, 210), (0, 0, big, big), width=scale * 2, border_radius=rad)
+        inset = int(round(2 * scale))
+        w_inner = max(1, int(round(scale)))
+        w_outer = max(1, int(round(scale * 2)))
+        pygame.draw.rect(
+            surf,
+            (255, 255, 255, 190),
+            (inset, inset, max(1, big - 2 * inset), max(1, big - 2 * inset)),
+            width=w_inner,
+            border_radius=max(0, rad - view.u(2)),
+        )
+        pygame.draw.rect(surf, (132, 122, 108, 210), (0, 0, big, big), width=w_outer, border_radius=rad)
 
         # Recessed circular pips (1-pip gets a subtle classic ruby tint).
         pip_col = (186, 44, 58) if value == 1 else (24, 28, 38)
-        pip_r = int(round((5.6 if value == 1 else 4.8) * scale))
+        pip_r = max(1, int(round((5.6 if value == 1 else 4.8) * scale)))
+        shift = max(1, int(round(scale)))
         for fx, fy in PIP_LAYOUTS[value]:
             px = int(round(big * fx))
             py = int(round(big * fy))
             # Tiny bottom-right catchlight inside the recessed dimple.
-            pygame.draw.circle(surface := surf, (255, 255, 255, 210), (px + scale, py + scale), pip_r)
-            pygame.draw.circle(surface, pip_col, (px, py), pip_r)
-            pygame.draw.circle(surface, effects.darker(pip_col, 0.45), (px - scale // 2, py - scale // 2), max(2, pip_r // 2))
+            pygame.draw.circle(surf, (255, 255, 255, 210), (px + shift, py + shift), pip_r)
+            pygame.draw.circle(surf, pip_col, (px, py), pip_r)
+            pygame.draw.circle(surf, effects.darker(pip_col, 0.45), (px - shift // 2, py - shift // 2), max(view.u(2), pip_r // 2))
 
         face = pygame.transform.smoothscale(surf, (size, size))
         self._die_faces[value] = face
@@ -802,18 +853,22 @@ class Game(common.BaseGame):
 
     def _get_pawn_sprite(self, player, compact=False):
         """Return a cached 2x supersampled tabletop pawn sprite for player 0 or 1."""
-        if self._pawn_theme != common.CURRENT_THEME:
+        if self._pawn_theme != common.CURRENT_THEME or self._pawn_size != view.size:
             self._pawn_cache.clear()
             self._pawn_theme = common.CURRENT_THEME
+            self._pawn_size = view.size
 
         key = (player, compact)
         cached = self._pawn_cache.get(key)
         if cached is not None:
             return cached
 
-        w, h = (23, 27) if compact else (26, 30)
-        scale = 2
-        bw, bh = w * scale, h * scale
+        w_design, h_design = (23, 27) if compact else (26, 30)
+        w, h = view.u(w_design), view.u(h_design)
+        scale = 2 * view.scale
+        bw, bh = w * 2, h * 2
+        s_int = max(1, int(round(scale)))
+        s2_int = max(1, int(round(2 * scale)))
         surf = pygame.Surface((bw, bh), pygame.SRCALPHA)
 
         colour = common.PLAYER_COLOURS[player]
@@ -823,10 +878,15 @@ class Game(common.BaseGame):
         cx = bw // 2
 
         # 1. Weighted circular base ellipse.
-        base_rect = pygame.Rect(cx - int(9.5 * scale), bh - int(9.5 * scale), int(19 * scale), int(7.5 * scale))
-        pygame.draw.ellipse(surf, dark, base_rect.inflate(2 * scale, 2 * scale))
+        base_rect = pygame.Rect(
+            cx - int(9.5 * scale),
+            bh - int(9.5 * scale),
+            max(1, int(19 * scale)),
+            max(1, int(7.5 * scale)),
+        )
+        pygame.draw.ellipse(surf, dark, base_rect.inflate(s2_int, s2_int))
         pygame.draw.ellipse(surf, mid_dark, base_rect)
-        pygame.draw.ellipse(surf, colour, base_rect.move(0, -scale))
+        pygame.draw.ellipse(surf, colour, base_rect.move(0, -s_int))
 
         # 2. Tapered sculpted pawn torso.
         torso = (
@@ -854,22 +914,27 @@ class Game(common.BaseGame):
         pygame.draw.polygon(surf, light, hi_torso)
 
         # 3. Turned collar ring under the head.
-        collar = pygame.Rect(cx - int(4.8 * scale), int(10.5 * scale), int(9.6 * scale), int(3.2 * scale))
-        pygame.draw.ellipse(surf, dark, collar.inflate(scale, scale))
+        collar = pygame.Rect(
+            cx - int(4.8 * scale),
+            int(10.5 * scale),
+            max(1, int(9.6 * scale)),
+            max(1, int(3.2 * scale)),
+        )
+        pygame.draw.ellipse(surf, dark, collar.inflate(s_int, s_int))
         pygame.draw.ellipse(surf, light, collar)
 
         # 4. Glossy spherical pawn head (lit from top-left).
-        head_r = int(round((4.8 if compact else 5.5) * scale))
+        head_r = max(1, int(round((4.8 if compact else 5.5) * scale)))
         head_y = int(round(6.8 * scale))
-        pygame.draw.circle(surf, dark, (cx, head_y), head_r + scale)
+        pygame.draw.circle(surf, dark, (cx, head_y), head_r + s_int)
         pygame.draw.circle(surf, colour, (cx, head_y), head_r)
-        pygame.draw.circle(surf, light, (cx - int(1.5 * scale), head_y - int(1.6 * scale)), max(2, head_r // 2))
-        pygame.draw.circle(surf, (255, 255, 255), (cx - int(1.8 * scale), head_y - int(2.0 * scale)), max(1, head_r // 4))
+        pygame.draw.circle(surf, light, (cx - int(1.5 * scale), head_y - int(1.6 * scale)), max(view.u(2), head_r // 2))
+        pygame.draw.circle(surf, (255, 255, 255), (cx - int(1.8 * scale), head_y - int(2.0 * scale)), max(view.u(1), head_r // 4))
 
         # 5. Crisp pale medallion with bold player number for instant non-colour clarity.
         badge_y = bh - int(10.2 * scale)
-        badge_r = int(round((4.2 if compact else 4.8) * scale))
-        pygame.draw.circle(surf, dark, (cx, badge_y), badge_r + scale)
+        badge_r = max(1, int(round((4.2 if compact else 4.8) * scale)))
+        pygame.draw.circle(surf, dark, (cx, badge_y), badge_r + s_int)
         pygame.draw.circle(surf, (250, 248, 244), (cx, badge_y), badge_r)
         badge_font = common.get_font(14 if compact else 16, bold=True)
         label = badge_font.render(str(player + 1), True, (12, 16, 26))
@@ -886,9 +951,11 @@ class Game(common.BaseGame):
         self._ensure_board_cache()
 
         # Soft table drop shadow and cached warm printed board.
-        board_shadow = effects.soft_shadow((BOARD_PIXEL_SIZE + 12, BOARD_PIXEL_SIZE + 12), 10, blur=12, alpha=110)
-        surface.blit(board_shadow, (BOARD_LEFT - 18, BOARD_TOP - 14))
-        surface.blit(self._board_surface, (BOARD_LEFT - 6, BOARD_TOP - 6))
+        frame_px = view.rect((BOARD_LEFT - 6, BOARD_TOP - 6, BOARD_PIXEL_SIZE + 12, BOARD_PIXEL_SIZE + 12))
+        blur = view.u(12)
+        board_shadow = effects.soft_shadow(frame_px.size, view.u(10), blur=blur, alpha=110)
+        surface.blit(board_shadow, (frame_px.left - blur, frame_px.top - blur + view.u(4)))
+        surface.blit(self._board_surface, frame_px.topleft)
 
         self._draw_active_highlights(surface)
         self._draw_margin_labels(surface)
@@ -902,15 +969,15 @@ class Game(common.BaseGame):
             colour = common.DANGER if is_snake else common.SUCCESS
             for sq in (start_sq, end_sq):
                 row, col = square_to_grid(sq)
-                rect = pygame.Rect(BOARD_LEFT + col * CELL_SIZE + 2, BOARD_TOP + row * CELL_SIZE + 2, CELL_SIZE - 4, CELL_SIZE - 4)
-                pygame.draw.rect(surface, colour, rect, width=3, border_radius=6)
+                rect = view.rect((BOARD_LEFT + col * CELL_SIZE + 2, BOARD_TOP + row * CELL_SIZE + 2, CELL_SIZE - 4, CELL_SIZE - 4))
+                pygame.draw.rect(surface, colour, rect, width=view.u(3), border_radius=view.u(6))
 
         if self.last_square is not None:
             row, col = square_to_grid(self.last_square)
-            rect = pygame.Rect(BOARD_LEFT + col * CELL_SIZE + 3, BOARD_TOP + row * CELL_SIZE + 3, CELL_SIZE - 6, CELL_SIZE - 6)
+            rect = view.rect((BOARD_LEFT + col * CELL_SIZE + 3, BOARD_TOP + row * CELL_SIZE + 3, CELL_SIZE - 6, CELL_SIZE - 6))
             col_ring = common.PLAYER_COLOURS[self.current] if self.phase != "idle" else common.ACCENT
             # Corner brackets mark the most recently visited square by shape.
-            arm = 9
+            arm = view.u(9)
             corners = (
                 ((rect.left, rect.top + arm), rect.topleft, (rect.left + arm, rect.top)),
                 ((rect.right - arm, rect.top), rect.topright, (rect.right, rect.top + arm)),
@@ -918,37 +985,44 @@ class Game(common.BaseGame):
                 ((rect.right - arm, rect.bottom), rect.bottomright, (rect.right, rect.bottom - arm)),
             )
             for pts in corners:
-                pygame.draw.lines(surface, (18, 22, 32), False, pts, 4)
-                pygame.draw.lines(surface, col_ring, False, pts, 2)
+                pygame.draw.lines(surface, (18, 22, 32), False, pts, view.u(4))
+                pygame.draw.lines(surface, col_ring, False, pts, view.u(2))
 
     def _draw_margin_labels(self, surface):
         """Draw clean WIN and GO printed margin markers beside squares 100 and 1."""
+        thin = view.u(1)
+        badge_rad = view.u(8)
         # WIN badge beside square 100 (top-left).
         win_badge = pygame.Rect(42, BOARD_TOP + 11, 40, 28)
         effects.draw_card(surface, win_badge, common.SURFACE_LIGHT, radius=8, elevation=0.6)
-        pygame.draw.rect(surface, common.HIGHLIGHT, win_badge, width=1, border_radius=8)
+        pygame.draw.rect(surface, common.HIGHLIGHT, view.rect(win_badge), width=thin, border_radius=badge_rad)
         common.draw_text(surface, "WIN", 14, common.HIGHLIGHT, center=win_badge.center, bold=True)
 
         # GO badge beside square 1 (bottom-left).
         go_y = BOARD_TOP + 9 * CELL_SIZE + 11
         go_badge = pygame.Rect(42, go_y, 40, 28)
         effects.draw_card(surface, go_badge, common.SURFACE_LIGHT, radius=8, elevation=0.6)
-        pygame.draw.rect(surface, self.accent, go_badge, width=1, border_radius=8)
+        pygame.draw.rect(surface, self.accent, view.rect(go_badge), width=thin, border_radius=badge_rad)
         common.draw_text(surface, "GO", 14, self.accent, center=go_badge.center, bold=True)
 
     def _draw_control_bar(self, surface):
         """Draw the Start bay, tumbling die, Roll Dice button, and square readout."""
         effects.draw_card(surface, CONTROL_BAR, common.SURFACE_LIGHT, radius=12, elevation=1)
         if common.CURRENT_THEME == "contrast":
-            pygame.draw.rect(surface, common.BORDER, CONTROL_BAR, width=2, border_radius=12)
+            pygame.draw.rect(surface, common.BORDER, view.rect(CONTROL_BAR), width=view.u(2), border_radius=view.u(12))
+
+        thin = view.u(1)
+        tray_rad = view.u(10)
 
         # 1. Start (position 0) recessed tray.
-        pygame.draw.rect(surface, common.BG, START_BOX, border_radius=10)
-        pygame.draw.rect(surface, common.BORDER, START_BOX, width=1, border_radius=10)
+        start_px = view.rect(START_BOX)
+        pygame.draw.rect(surface, common.BG, start_px, border_radius=tray_rad)
+        pygame.draw.rect(surface, common.BORDER, start_px, width=thin, border_radius=tray_rad)
         common.draw_text(surface, "START", 14, common.MUTED, center=(START_BOX.centerx, START_BOX.top + 12), bold=True)
         for sx, sy in START_SLOTS:
-            pygame.draw.ellipse(surface, common.SURFACE_LIGHT, (sx - 12, sy + 6, 24, 10))
-            pygame.draw.ellipse(surface, common.BORDER, (sx - 12, sy + 6, 24, 10), width=1)
+            slot_px = view.rect((sx - 12, sy + 6, 24, 10))
+            pygame.draw.ellipse(surface, common.SURFACE_LIGHT, slot_px)
+            pygame.draw.ellipse(surface, common.BORDER, slot_px, width=thin)
 
         # 2. Tumbling rounded die.
         self._draw_dice(surface)
@@ -979,14 +1053,16 @@ class Game(common.BaseGame):
         self.roll_button.draw(surface)
 
         # 4. Compact position readout for both players.
-        pygame.draw.rect(surface, common.BG, STATUS_BOX, border_radius=10)
-        pygame.draw.rect(surface, common.BORDER, STATUS_BOX, width=1, border_radius=10)
+        status_px = view.rect(STATUS_BOX)
+        pygame.draw.rect(surface, common.BG, status_px, border_radius=tray_rad)
+        pygame.draw.rect(surface, common.BORDER, status_px, width=thin, border_radius=tray_rad)
         short_names = ["P1", "CPU" if self.mode == common.MODE_AI else "P2"]
+        dot_r = view.u(6)
         for player in (0, 1):
             row_y = STATUS_BOX.top + 16 + player * 27
             dot_x = STATUS_BOX.left + 18
-            dot = effects.disc(6, common.PLAYER_COLOURS[player], rings=False)
-            surface.blit(dot, dot.get_rect(center=(dot_x, row_y)))
+            dot = effects.disc(dot_r, common.PLAYER_COLOURS[player], rings=False)
+            surface.blit(dot, dot.get_rect(center=view.at((dot_x, row_y))))
             common.draw_text(surface, short_names[player], 14, common.TEXT, topleft=(dot_x + 12, row_y - 9), bold=True)
             sq_label = f"Sq {self.positions[player]}"
             common.draw_text(surface, sq_label, 14, common.PLAYER_COLOURS[player], topleft=(STATUS_BOX.left + 80, row_y - 9), bold=True)
@@ -999,10 +1075,11 @@ class Game(common.BaseGame):
         lift = 0.0
 
         # Quiet recessed pad beneath the die so it feels seated on the control bar.
-        pad = DICE_RECT.inflate(8, 8)
-        pygame.draw.rect(surface, common.BG, pad, border_radius=13)
+        pad = view.rect(DICE_RECT.inflate(8, 8))
+        pad_rad = view.u(13)
+        pygame.draw.rect(surface, common.BG, pad, border_radius=pad_rad)
         pad_rim = effects.mix(common.BORDER, self.accent, 0.45) if self._can_human_roll() else common.BORDER
-        pygame.draw.rect(surface, pad_rim, pad, width=1, border_radius=13)
+        pygame.draw.rect(surface, pad_rim, pad, width=view.u(1), border_radius=pad_rad)
 
         if self.phase == "rolling" and not motion.is_reduced():
             progress = min(1.0, self.roll_timer / max(0.01, ROLL_DURATION))
@@ -1012,19 +1089,20 @@ class Game(common.BaseGame):
 
         # Soft ground shadow scales gently as the die lifts during a tumble.
         shadow_scale = max(0.75, 1.0 - lift * 0.02)
-        sh_w = int(round(DICE_RECT.width * shadow_scale))
-        sh_h = int(round(DICE_RECT.height * shadow_scale))
-        shadow = effects.soft_shadow((sh_w, sh_h), 11, blur=8, alpha=110)
-        surface.blit(shadow, shadow.get_rect(center=(cx + 2, cy + 4)))
+        sh_w = view.u(DICE_RECT.width * shadow_scale)
+        sh_h = view.u(DICE_RECT.height * shadow_scale)
+        shadow = effects.soft_shadow((sh_w, sh_h), view.u(11), blur=view.u(8), alpha=110)
+        surface.blit(shadow, shadow.get_rect(center=view.at((cx + 2, cy + 4))))
 
+        die_center = view.at((cx, cy - lift))
         if abs(angle) > 0.5:
             rotated = pygame.transform.rotozoom(face, angle, 1.0)
-            surface.blit(rotated, rotated.get_rect(center=(cx, int(round(cy - lift)))))
+            surface.blit(rotated, rotated.get_rect(center=die_center))
         else:
-            surface.blit(face, face.get_rect(center=(cx, int(round(cy - lift)))))
+            surface.blit(face, face.get_rect(center=die_center))
 
     def _current_hop_height(self):
-        """Return vertical hop lift in pixels for the currently moving pawn."""
+        """Return vertical hop lift in design units for the currently moving pawn."""
         if motion.is_reduced():
             return 0.0
         if self.phase == "walking" and self.step_tween is not None and self.step_tween.duration > 0:
@@ -1071,18 +1149,19 @@ class Game(common.BaseGame):
             ring_w = 22 if compact else 25
             ring_h = 9 if compact else 10
             ring_rect = pygame.Rect(gx - ring_w // 2, gy - ring_h // 2, ring_w, ring_h)
-            pygame.draw.ellipse(surface, (16, 20, 28), ring_rect.inflate(4, 3), width=3)
-            pygame.draw.ellipse(surface, common.HIGHLIGHT, ring_rect, width=2)
+            pygame.draw.ellipse(surface, (16, 20, 28), view.rect(ring_rect.inflate(4, 3)), width=view.u(3))
+            pygame.draw.ellipse(surface, common.HIGHLIGHT, view.rect(ring_rect), width=view.u(2))
 
         # Grounded oval shadow shrinks slightly as the pawn hops upward.
         sh_scale = max(0.55, 1.0 - hop_h * 0.025)
-        sh_w = max(8, int(round((18 if compact else 22) * sh_scale)))
-        sh_h = max(4, int(round(7 * sh_scale)))
-        sh_surf = pygame.Surface((sh_w + 4, sh_h + 4), pygame.SRCALPHA)
-        pygame.draw.ellipse(sh_surf, (0, 0, 0, int(round(110 * sh_scale))), (2, 2, sh_w, sh_h))
-        surface.blit(sh_surf, sh_surf.get_rect(center=(gx + 2, gy + 1)))
+        sh_w = max(view.u(8), view.u((18 if compact else 22) * sh_scale))
+        sh_h = max(view.u(4), view.u(7 * sh_scale))
+        pad = view.u(2)
+        sh_surf = pygame.Surface((sh_w + pad * 2, sh_h + pad * 2), pygame.SRCALPHA)
+        pygame.draw.ellipse(sh_surf, (0, 0, 0, int(round(110 * sh_scale))), (pad, pad, sh_w, sh_h))
+        surface.blit(sh_surf, sh_surf.get_rect(center=view.at((pos[0] + 2, pos[1] + 13))))
 
         # Blit the sculpted 2x supersampled pawn lifted by hop_h.
         sprite = self._get_pawn_sprite(player, compact=compact)
-        sprite_rect = sprite.get_rect(midbottom=(gx, int(round(gy + 2 - hop_h))))
+        sprite_rect = sprite.get_rect(midbottom=view.at((pos[0], pos[1] + 14 - hop_h)))
         surface.blit(sprite, sprite_rect)
