@@ -6,6 +6,8 @@ Six classic tabletop games in one sharp full-screen app: Tic Tac Toe, Draughts, 
 
 No installation is needed. Your settings are saved in `settings.json` beside the exe.
 
+The exe is not signed, so Windows Smart App Control may block it. If it does, run the game from source (see below).
+
 ## How to play
 
 1. Pick a game in the lobby.
