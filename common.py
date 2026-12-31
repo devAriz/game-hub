@@ -9,9 +9,10 @@ import effects
 import motion
 import sounds
 import theme
+import view
 
-# Window and layout constants (logical size 1280 x 720).
-WIDTH, HEIGHT = 1280, 720
+# Layout in design units (1280 x 720). view.py turns them into real pixels when drawing.
+WIDTH, HEIGHT = view.WIDTH, view.HEIGHT
 FPS = 60
 BOARD_AREA = pygame.Rect(40, 90, 600, 600)
 PANEL = pygame.Rect(670, 90, 290, 600)
@@ -49,6 +50,7 @@ OVERLAY = (4, 6, 12, 195)
 
 # Caches for resolved font file paths and pygame Font objects.
 _font_cache = {}
+_font_scale = 1.0  # the window scale the cached fonts were made for
 _font_path_cache = {}
 
 # Font filenames we reject when falling back to match_font (Light, Thin, Narrow, Italic).
@@ -94,6 +96,14 @@ def set_theme(name):
 
 # Load the default Midnight palette at import time.
 set_theme("midnight")
+
+
+def look_key():
+    """Return a value that changes with the theme or the window size.
+
+    Cached pictures remember this key and are rebuilt only when it is different.
+    """
+    return CURRENT_THEME, view.size
 
 
 def _windows_fonts_dir():
@@ -166,35 +176,43 @@ def _resolve_font_path(bold=False, display=False):
 
 
 def get_font(size, bold=False, display=False):
-    """Return a cached native font of the requested pixel size without faux bold."""
+    """Return a cached native font for a design size, at its real pixel size, without faux bold."""
+    global _font_scale
     if not pygame.font.get_init():
         pygame.font.init()
+    if _font_scale != view.scale:       # new window size: the old letters no longer fit
+        _font_cache.clear()
+        _font_scale = view.scale
     key = (size, bold, display)
     font = _font_cache.get(key)
     if font is None:
         path = _resolve_font_path(bold=bold, display=display)
         # Always construct pygame.font.Font directly so SDL_ttf never applies faux bold.
-        font = pygame.font.Font(path, size)
+        font = pygame.font.Font(path, view.u(size))
         _font_cache[key] = font
     return font
 
 
+def text_width(text, size, bold=False, display=False):
+    """Return the width of a line of text in design units."""
+    return math.ceil(get_font(size, bold, display).size(str(text))[0] / view.scale)
+
+
 def draw_text(surface, text, size, colour, center=None, topleft=None, bold=False, display=False):
-    """Draw a single line of text and return its rectangle."""
+    """Draw a single line of text at a design position and return its design rectangle."""
     font = get_font(size, bold=bold, display=display)
     image = font.render(str(text), True, colour)
     rect = image.get_rect()
     if center is not None:
-        rect.center = center
+        rect.center = view.at(center)
     elif topleft is not None:
-        rect.topleft = topleft
+        rect.topleft = view.at(topleft)
     surface.blit(image, rect)
-    return rect
+    return pygame.Rect(*(round(n / view.scale) for n in rect))
 
 
 def _wrap_text(text, size, max_width, bold=False, display=False):
-    """Split a string into lines that fit within max_width pixels."""
-    font = get_font(size, bold=bold, display=display)
+    """Split a string into lines that fit within max_width design units."""
     words = str(text).split()
     if not words:
         return []
@@ -202,7 +220,7 @@ def _wrap_text(text, size, max_width, bold=False, display=False):
     current = words[0]
     for word in words[1:]:
         candidate = current + " " + word
-        if font.size(candidate)[0] <= max_width:
+        if text_width(candidate, size, bold, display) <= max_width:
             current = candidate
         else:
             lines.append(current)
@@ -255,7 +273,7 @@ class Button:
     def update(self, dt, mouse_pos=None):
         """Advance the smooth hover easing by dt seconds."""
         if mouse_pos is None:
-            mouse_pos = pygame.mouse.get_pos()
+            mouse_pos = view.mouse()
         hovered = self.rect.collidepoint(mouse_pos)
         self._hover.update(dt, hovered)
         self._hover_updated = True
@@ -267,11 +285,13 @@ class Button:
 
     def draw(self, surface):
         """Draw the button in its normal, hover, pressed, and/or focused state."""
-        hovered = self.rect.collidepoint(pygame.mouse.get_pos())
+        hovered = self.rect.collidepoint(view.mouse())
         hover_t = self._hover_level(hovered)
         pressed = self.pressed or (hovered and pygame.mouse.get_pressed(3)[0])
-        draw_rect = self.rect.move(0, 1) if pressed else self.rect
-        radius = theme.RADIUS_BUTTON
+        design_rect = self.rect.move(0, 1) if pressed else self.rect
+        draw_rect = view.rect(design_rect)
+        radius = view.u(theme.RADIUS_BUTTON)
+        thin = view.u(1)
         accent_col = self.accent if self.accent is not None else ACCENT
 
         # Legacy callers may pass an explicit fill colour; treat that like a solid button.
@@ -283,8 +303,8 @@ class Button:
                 fill = effects.mix(base, effects.lighter(base, 0.14), hover_t)
 
             shadow_alpha = 65 if pressed else 95
-            shadow = effects.soft_shadow(draw_rect.size, radius, blur=10, alpha=shadow_alpha)
-            surface.blit(shadow, shadow.get_rect(center=(draw_rect.centerx, draw_rect.centery + 2)))
+            shadow = effects.soft_shadow(draw_rect.size, radius, blur=view.u(10), alpha=shadow_alpha)
+            surface.blit(shadow, shadow.get_rect(center=(draw_rect.centerx, draw_rect.centery + view.u(2))))
 
             grad = effects.vertical_gradient(
                 draw_rect.size,
@@ -295,21 +315,21 @@ class Button:
             surface.blit(grad, draw_rect.topleft)
 
             border_col = effects.lighter(fill, 0.24 if hovered else 0.12)
-            pygame.draw.rect(surface, border_col, draw_rect, width=1, border_radius=radius)
+            pygame.draw.rect(surface, border_col, draw_rect, width=thin, border_radius=radius)
             label_col = self.text_colour if self.text_colour is not None else theme.readable_text_on(fill)
 
         elif self.kind == "ghost":
             if pressed:
                 fill = effects.darker(SURFACE_LIGHT, 0.12)
                 pygame.draw.rect(surface, fill, draw_rect, border_radius=radius)
-                pygame.draw.rect(surface, BORDER, draw_rect, width=1, border_radius=radius)
+                pygame.draw.rect(surface, BORDER, draw_rect, width=thin, border_radius=radius)
             elif hover_t > 0.0:
                 fill = effects.mix(SURFACE, SURFACE_LIGHT, hover_t)
                 pygame.draw.rect(surface, fill, draw_rect, border_radius=radius)
                 border_col = effects.mix(SURFACE, BORDER, hover_t)
-                pygame.draw.rect(surface, border_col, draw_rect, width=1, border_radius=radius)
+                pygame.draw.rect(surface, border_col, draw_rect, width=thin, border_radius=radius)
             elif CURRENT_THEME == "contrast":
-                pygame.draw.rect(surface, BORDER, draw_rect, width=1, border_radius=radius)
+                pygame.draw.rect(surface, BORDER, draw_rect, width=thin, border_radius=radius)
 
             default_text = effects.mix(MUTED, TEXT, hover_t) if CURRENT_THEME != "contrast" else TEXT
             label_col = self.text_colour if self.text_colour is not None else default_text
@@ -330,22 +350,22 @@ class Button:
             surface.blit(grad, draw_rect.topleft)
 
             border_col = effects.mix(BORDER, accent_col, 0.5 * hover_t)
-            border_w = 2 if CURRENT_THEME == "contrast" else 1
+            border_w = view.u(2 if CURRENT_THEME == "contrast" else 1)
             pygame.draw.rect(surface, border_col, draw_rect, width=border_w, border_radius=radius)
             label_col = self.text_colour if self.text_colour is not None else TEXT
 
         # Clearly visible 3 px focus ring with a clean 2 px breathing gap.
         if self.focused:
-            ring_rect = draw_rect.inflate(10, 10)
+            ring_rect = view.rect(design_rect.inflate(10, 10))
             pygame.draw.rect(
                 surface,
                 _focus_ring_colour(accent_col),
                 ring_rect,
-                width=3,
-                border_radius=radius + 5,
+                width=view.u(3),
+                border_radius=view.u(theme.RADIUS_BUTTON + 5),
             )
 
-        draw_text(surface, self.text, self.font_size, label_col, center=draw_rect.center, bold=True)
+        draw_text(surface, self.text, self.font_size, label_col, center=design_rect.center, bold=True)
 
     def clicked(self, event):
         """Return True if event is a left mouse click inside this button."""
@@ -622,12 +642,12 @@ class BaseGame:
         # Celebration / loss dim state and reusable cached surfaces.
         self._celebration = None
         self._loss_dim = 0.0
-        self._veil_surface = pygame.Surface(BOARD_AREA.size, pygame.SRCALPHA)
+        self._veil_surface = None
         self._veil_colour = None
         self._static_backdrop = None
         self._backdrop_key = None
         self._winner_card_cache = None
-        self._winner_card_theme = None
+        self._winner_card_key = None
 
         # Side panel buttons (always active).
         btn_x = PANEL.left + 24
@@ -982,7 +1002,7 @@ class BaseGame:
         if self._celebration is not None and not self._celebration.done:
             self._celebration.update(dt)
 
-        mouse_pos = pygame.mouse.get_pos()
+        mouse_pos = view.mouse()
         for button in (self.restart_button, self.mute_button, self.menu_button):
             button.update(dt, mouse_pos)
         if self.winner_screen_visible():
@@ -994,12 +1014,12 @@ class BaseGame:
     # --- Drawing ---
 
     def _ensure_backdrop(self):
-        """Build or refresh the cached static backdrop whenever the theme changes."""
-        key = (CURRENT_THEME, self.TITLE, self.mode, self.difficulty, self.HAS_DIFFICULTY, self.accent)
+        """Build or refresh the cached static backdrop when the theme or window size changes."""
+        key = (look_key(), self.TITLE, self.mode, self.difficulty, self.HAS_DIFFICULTY, self.accent)
         if self._static_backdrop is not None and self._backdrop_key == key:
             return
 
-        backdrop = pygame.Surface((WIDTH, HEIGHT))
+        backdrop = pygame.Surface(view.frame.size)
         backdrop.fill(BG)
         self._draw_header(backdrop)
         self._draw_board_frame(backdrop)
@@ -1025,7 +1045,7 @@ class BaseGame:
     def _draw_card_outline_if_contrast(self, surface, rect, radius=theme.RADIUS_CARD):
         """Add a crisp high-visibility border around cards in High Contrast mode."""
         if CURRENT_THEME == "contrast":
-            pygame.draw.rect(surface, BORDER, rect, width=2, border_radius=radius)
+            pygame.draw.rect(surface, BORDER, view.rect(rect), width=view.u(2), border_radius=view.u(radius))
 
     def _draw_header(self, surface):
         """Draw the game title in the display font and the mode badge across the top."""
@@ -1047,16 +1067,16 @@ class BaseGame:
         else:
             badge_text = "vs AI"
 
-        badge_font = get_font(15, bold=True)
-        badge_w = max(128, badge_font.size(badge_text)[0] + 44)
+        badge_w = max(128, text_width(badge_text, 15, bold=True) + 44)
         badge_rect = pygame.Rect(INFO.right - badge_w, 27, badge_w, 36)
-        pygame.draw.rect(surface, SURFACE, badge_rect, border_radius=18)
-        border_w = 2 if CURRENT_THEME == "contrast" else 1
-        pygame.draw.rect(surface, BORDER, badge_rect, width=border_w, border_radius=18)
+        badge_px = view.rect(badge_rect)
+        pygame.draw.rect(surface, SURFACE, badge_px, border_radius=view.u(18))
+        border_w = view.u(2 if CURRENT_THEME == "contrast" else 1)
+        pygame.draw.rect(surface, BORDER, badge_px, width=border_w, border_radius=view.u(18))
 
         # Shaded accent dot inside the mode badge.
-        dot_surf = effects.disc(5, self.accent, rings=False)
-        surface.blit(dot_surf, dot_surf.get_rect(center=(badge_rect.left + 18, badge_rect.centery)))
+        dot_surf = effects.disc(view.u(5), self.accent, rings=False)
+        surface.blit(dot_surf, dot_surf.get_rect(center=view.at((badge_rect.left + 18, badge_rect.centery))))
         draw_text(
             surface,
             badge_text,
@@ -1094,8 +1114,9 @@ class BaseGame:
             ((cx + half - arm, cy + half), (cx + half, cy + half), (cx + half, cy + half - arm)),
         ]
         for pts in corners:
-            pygame.draw.lines(surface, BG, False, pts, 6)
-            pygame.draw.lines(surface, ring_col, False, pts, 3)
+            pts = [view.at(p) for p in pts]
+            pygame.draw.lines(surface, BG, False, pts, view.u(6))
+            pygame.draw.lines(surface, ring_col, False, pts, view.u(3))
 
     def _draw_thinking_dots(self, surface, left_x, center_y):
         """Draw three smooth pulsing indicator dots beside the Thinking label."""
@@ -1108,7 +1129,7 @@ class BaseGame:
             col = effects.mix(MUTED, WARNING, pulse)
             y_shift = 0 if motion.is_reduced() else int(round(-2.5 * pulse))
             dot_pos = (left_x + idx * 12, center_y + y_shift)
-            pygame.draw.aacircle(surface, col, dot_pos, 4)
+            pygame.draw.aacircle(surface, col, view.at(dot_pos), view.u(4))
 
     def draw_turn_card(self, surface):
         """Draw the turn indicator section at the top of the status panel.
@@ -1131,8 +1152,8 @@ class BaseGame:
 
         # Drawn dimensional player token centered visually beside the two-line heading.
         token_center = (left + 16, top + 27)
-        token_surf = effects.disc(15, token_colour, rings=True)
-        surface.blit(token_surf, token_surf.get_rect(center=token_center))
+        token_surf = effects.disc(view.u(15), token_colour, rings=True)
+        surface.blit(token_surf, token_surf.get_rect(center=view.at(token_center)))
 
         text_x = left + 44
         draw_text(surface, header_label, 14, MUTED, topleft=(text_x, top + 1), bold=True)
@@ -1157,7 +1178,8 @@ class BaseGame:
         inner_x = PANEL.left + 24
         inner_r = PANEL.right - 24
         for div_offset in (132, 204, 392):
-            pygame.draw.line(surface, BORDER, (inner_x, PANEL.top + div_offset), (inner_r, PANEL.top + div_offset), 1)
+            y = PANEL.top + div_offset
+            pygame.draw.line(surface, BORDER, view.at((inner_x, y)), view.at((inner_r, y)), view.u(1))
         draw_text(surface, "SCOREBOARD", 14, MUTED, topleft=(inner_x, PANEL.top + 220), bold=True)
 
     def active_score_row(self):
@@ -1168,7 +1190,7 @@ class BaseGame:
         """Build the winner card and result discs early so the winning frame does not stutter."""
         self._get_winner_card_surface(self._winner_card_rect().size)
         for colour in (P1_COLOUR, P2_COLOUR, MUTED):
-            effects.disc(15, colour, rings=True)
+            effects.disc(view.u(15), colour, rings=True)
 
     def _draw_panel_content(self, surface):
         """Draw dynamic side panel elements: turn indicator, message, scores, and buttons."""
@@ -1202,23 +1224,22 @@ class BaseGame:
             (1, self.names[1], self.scores[1], P2_COLOUR),
             (None, "Draws", self.scores[2], MUTED),
         ]
-        val_font = get_font(20, bold=True, display=True)
         for idx, (player_idx, label, value, dot_colour) in enumerate(rows):
             row_y = score_top + 34 + idx * 42
             is_active = (not self.over) and player_idx is not None and player_idx == self.active_score_row()
 
             if is_active:
                 pill = pygame.Rect(PANEL.left + 13, row_y + 4, 4, 20)
-                pygame.draw.rect(surface, dot_colour, pill, border_radius=2)
+                pygame.draw.rect(surface, dot_colour, view.rect(pill), border_radius=view.u(2))
 
-            token = effects.disc(7, dot_colour, rings=False)
-            surface.blit(token, token.get_rect(center=(inner_x + 9, row_y + 14)))
+            token = effects.disc(view.u(7), dot_colour, rings=False)
+            surface.blit(token, token.get_rect(center=view.at((inner_x + 9, row_y + 14))))
 
             name_col = TEXT if player_idx is not None else MUTED
             draw_text(surface, label, 16, name_col, topleft=(inner_x + 26, row_y + 2), bold=is_active)
 
             val_str = str(value)
-            val_w = val_font.size(val_str)[0]
+            val_w = text_width(val_str, 20, bold=True, display=True)
             draw_text(
                 surface,
                 val_str,
@@ -1246,7 +1267,7 @@ class BaseGame:
 
         # Section 1: How to play.
         accent_bar = pygame.Rect(inner_x, y, 28, 3)
-        pygame.draw.rect(surface, self.accent, accent_bar, border_radius=2)
+        pygame.draw.rect(surface, self.accent, view.rect(accent_bar), border_radius=view.u(2))
         y += 12
         draw_text(surface, "HOW TO PLAY", 14, MUTED, topleft=(inner_x, y), bold=True)
         y += 28
@@ -1265,7 +1286,7 @@ class BaseGame:
                 draw_text(surface, line, 14, TEXT, topleft=(inner_x + 24, y + line_idx * 19))
             y += text_h + 11
 
-        pygame.draw.line(surface, BORDER, (inner_x, div_y), (INFO.right - 24, div_y), 1)
+        pygame.draw.line(surface, BORDER, view.at((inner_x, div_y)), view.at((INFO.right - 24, div_y)), view.u(1))
 
         # Section 2: Keyboard help.
         key_y = div_y + 18
@@ -1280,16 +1301,14 @@ class BaseGame:
             ("M", "Toggle sound"),
             ("Esc", "Back to menu"),
         ]
-        desc_font = get_font(14)
-        key_font = get_font(14, bold=True)
         for key_label, action_label in shortcuts:
-            pill_w = max(34, key_font.size(key_label)[0] + 18)
+            pill_w = max(34, text_width(key_label, 14, bold=True) + 18)
             pill = pygame.Rect(inner_x, key_y, pill_w, 26)
-            pygame.draw.rect(surface, SURFACE_LIGHT, pill, border_radius=6)
-            pygame.draw.rect(surface, BORDER, pill, width=1, border_radius=6)
+            pygame.draw.rect(surface, SURFACE_LIGHT, view.rect(pill), border_radius=view.u(6))
+            pygame.draw.rect(surface, BORDER, view.rect(pill), width=view.u(1), border_radius=view.u(6))
             draw_text(surface, key_label, 14, TEXT, center=pill.center, bold=True)
 
-            desc_w = desc_font.size(action_label)[0]
+            desc_w = text_width(action_label, 14)
             draw_text(
                 surface,
                 action_label,
@@ -1300,24 +1319,28 @@ class BaseGame:
             key_y += 32
 
     def _blit_veil(self, surface, rgba):
-        """Fill and blit the reusable BOARD_AREA veil only refilling when colour changes."""
+        """Fill and blit the reusable BOARD_AREA veil only refilling when colour or size changes."""
+        area = view.rect(BOARD_AREA)
+        if self._veil_surface is None or self._veil_surface.get_size() != area.size:
+            self._veil_surface = pygame.Surface(area.size, pygame.SRCALPHA)
+            self._veil_colour = None
         if self._veil_colour != rgba:
             self._veil_surface.fill(rgba)
             self._veil_colour = rgba
-        surface.blit(self._veil_surface, BOARD_AREA.topleft)
+        surface.blit(self._veil_surface, area)
 
     def _get_winner_card_surface(self, card_size):
         """Return a cached Surface containing the shaded winner card and its drop shadow."""
-        if self._winner_card_cache is not None and self._winner_card_theme == CURRENT_THEME:
+        if self._winner_card_cache is not None and self._winner_card_key == look_key():
             return self._winner_card_cache
 
         pad = 36
-        canvas = pygame.Surface((card_size[0] + pad * 2, card_size[1] + pad * 2), pygame.SRCALPHA)
+        canvas = pygame.Surface(view.rect((0, 0, card_size[0] + pad * 2, card_size[1] + pad * 2)).size, pygame.SRCALPHA)
         local_rect = pygame.Rect(pad, pad, card_size[0], card_size[1])
         effects.draw_card(canvas, local_rect, SURFACE, radius=theme.RADIUS_CARD, elevation=2)
         self._draw_card_outline_if_contrast(canvas, local_rect)
         self._winner_card_cache = canvas
-        self._winner_card_theme = CURRENT_THEME
+        self._winner_card_key = look_key()
         return canvas
 
     def _draw_end_effects(self, surface):
@@ -1329,7 +1352,7 @@ class BaseGame:
 
         if self._celebration is not None and not self._celebration.done:
             prev_clip = surface.get_clip()
-            surface.set_clip(BOARD_AREA)
+            surface.set_clip(view.rect(BOARD_AREA))
             self._celebration.draw(surface)
             surface.set_clip(prev_clip)
 
@@ -1345,13 +1368,13 @@ class BaseGame:
         # Let confetti or draw pulse stay visible around the result card.
         if self._celebration is not None and not self._celebration.done:
             prev_clip = surface.get_clip()
-            surface.set_clip(BOARD_AREA)
+            surface.set_clip(view.rect(BOARD_AREA))
             self._celebration.draw(surface)
             surface.set_clip(prev_clip)
 
         card = self._winner_card_rect()
         card_surf = self._get_winner_card_surface(card.size)
-        surface.blit(card_surf, card_surf.get_rect(center=card.center))
+        surface.blit(card_surf, card_surf.get_rect(center=view.at(card.center)))
 
         if self.winner is None:
             top_bar_colour = MUTED
@@ -1369,7 +1392,7 @@ class BaseGame:
 
         # Thin accent bar along the top edge of the card.
         bar = pygame.Rect(card.left + 24, card.top + 16, card.width - 48, 3 if is_loss else 4)
-        pygame.draw.rect(surface, top_bar_colour, bar, border_radius=2)
+        pygame.draw.rect(surface, top_bar_colour, view.rect(bar), border_radius=view.u(2))
 
         draw_text(
             surface,

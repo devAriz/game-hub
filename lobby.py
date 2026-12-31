@@ -14,6 +14,7 @@ import effects
 import motion
 import sounds
 import theme
+import view
 
 # True difficulty support per game module (matches Game.HAS_DIFFICULTY).
 HAS_DIFFICULTY_MAP = {
@@ -53,19 +54,19 @@ def _focus_ring_colour(accent=None):
 
 
 def _draw_focus_ring(surface, rect, radius, accent=None):
-    """Draw a clear 3 px keyboard focus ring around rect with a breathing gap."""
-    ring_rect = rect.inflate(10, 10)
+    """Draw a clear 3 px keyboard focus ring around a design rect with a breathing gap."""
+    ring_rect = view.rect(rect.inflate(10, 10))
     pygame.draw.rect(
         surface,
         _focus_ring_colour(accent),
         ring_rect,
-        width=3,
-        border_radius=radius + 5,
+        width=view.u(3),
+        border_radius=view.u(radius + 5),
     )
 
 
 def _get_logo_mark(size=36):
-    """Build and cache a sculpted geometric Game Hub logo mark."""
+    """Build and cache a sculpted geometric Game Hub logo mark, size pixels wide."""
     key = ("logo", size, common.CURRENT_THEME)
     cached = _UI_CACHE.get(key)
     if cached is not None:
@@ -110,12 +111,13 @@ def _get_logo_mark(size=36):
 
 
 def _draw_control_icon(surface, kind, center, colour):
-    """Draw a compact vector icon (theme, motion, sound_on, sound_off) at center."""
+    """Draw a compact vector icon (theme, motion, sound_on, sound_off) at a design center."""
     cx, cy = int(center[0]), int(center[1])
+    line_w = view.u(2)
 
     if kind == "theme":
         # Half-filled contrast disc representing theme toggle.
-        pygame.draw.aacircle(surface, colour, (cx, cy), 7, width=2)
+        pygame.draw.aacircle(surface, colour, view.at((cx, cy)), view.u(7), width=line_w)
         half = [
             (cx, cy - 6),
             (cx + 4, cy - 5),
@@ -123,18 +125,18 @@ def _draw_control_icon(surface, kind, center, colour):
             (cx + 4, cy + 5),
             (cx, cy + 6),
         ]
-        pygame.draw.polygon(surface, colour, half)
+        pygame.draw.polygon(surface, colour, [view.at(p) for p in half])
 
     elif kind == "motion_on":
         # Flowing twin arcs suggesting smooth motion.
-        pygame.draw.arc(surface, colour, (cx - 8, cy - 6, 12, 12), 0.4, 2.7, 2)
-        pygame.draw.arc(surface, colour, (cx - 3, cy - 6, 12, 12), 3.5, 5.8, 2)
-        pygame.draw.circle(surface, colour, (cx + 6, cy - 3), 2)
+        pygame.draw.arc(surface, colour, view.rect((cx - 8, cy - 6, 12, 12)), 0.4, 2.7, line_w)
+        pygame.draw.arc(surface, colour, view.rect((cx - 3, cy - 6, 12, 12)), 3.5, 5.8, line_w)
+        pygame.draw.circle(surface, colour, view.at((cx + 6, cy - 3)), view.u(2))
 
     elif kind == "motion_off":
         # Calm pause bars indicating reduced motion.
-        pygame.draw.rect(surface, colour, (cx - 5, cy - 6, 3, 12), border_radius=1)
-        pygame.draw.rect(surface, colour, (cx + 2, cy - 6, 3, 12), border_radius=1)
+        pygame.draw.rect(surface, colour, view.rect((cx - 5, cy - 6, 3, 12)), border_radius=view.u(1))
+        pygame.draw.rect(surface, colour, view.rect((cx + 2, cy - 6, 3, 12)), border_radius=view.u(1))
 
     elif kind in ("sound_on", "sound_off"):
         # Speaker cone on left.
@@ -146,13 +148,13 @@ def _draw_control_icon(surface, kind, center, colour):
             (cx - 4, cy + 3),
             (cx - 8, cy + 3),
         ]
-        pygame.draw.polygon(surface, colour, cone)
+        pygame.draw.polygon(surface, colour, [view.at(p) for p in cone])
         if kind == "sound_on":
-            pygame.draw.arc(surface, colour, (cx - 2, cy - 5, 8, 10), -0.9, 0.9, 2)
-            pygame.draw.arc(surface, colour, (cx, cy - 8, 11, 16), -0.85, 0.85, 2)
+            pygame.draw.arc(surface, colour, view.rect((cx - 2, cy - 5, 8, 10)), -0.9, 0.9, line_w)
+            pygame.draw.arc(surface, colour, view.rect((cx, cy - 8, 11, 16)), -0.85, 0.85, line_w)
         else:
-            pygame.draw.line(surface, colour, (cx + 3, cy - 4), (cx + 9, cy + 4), 2)
-            pygame.draw.line(surface, colour, (cx + 9, cy - 4), (cx + 3, cy + 4), 2)
+            pygame.draw.line(surface, colour, view.at((cx + 3, cy - 4)), view.at((cx + 9, cy + 4)), line_w)
+            pygame.draw.line(surface, colour, view.at((cx + 9, cy - 4)), view.at((cx + 3, cy + 4)), line_w)
 
 
 def draw_topbar_button(surface, button, icon_kind, mouse_pos, accent=None):
@@ -171,8 +173,8 @@ def draw_topbar_button(surface, button, icon_kind, mouse_pos, accent=None):
         border = effects.mix(common.BORDER, accent_col, 0.55) if hovered else common.BORDER
         border_w = 1
 
-    pygame.draw.rect(surface, fill, rect, border_radius=radius)
-    pygame.draw.rect(surface, border, rect, width=border_w, border_radius=radius)
+    pygame.draw.rect(surface, fill, view.rect(rect), border_radius=view.u(radius))
+    pygame.draw.rect(surface, border, view.rect(rect), width=view.u(border_w), border_radius=view.u(radius))
 
     icon_col = accent_col if hovered else common.TEXT
     text_col = common.TEXT
@@ -180,7 +182,7 @@ def draw_topbar_button(surface, button, icon_kind, mouse_pos, accent=None):
 
     font = common.get_font(15, bold=True)
     img = font.render(button.text, True, text_col)
-    text_rect = img.get_rect(midleft=(rect.left + 36, rect.centery))
+    text_rect = img.get_rect(midleft=view.at((rect.left + 36, rect.centery)))
     surface.blit(img, text_rect)
 
     if button.focused:
@@ -191,11 +193,11 @@ def draw_top_bar(surface, theme_btn, motion_btn, mute_btn, mouse_pos):
     """Draw the Game Hub top navigation bar with logo mark, wordmark, and controls."""
     # Quiet subtle top bar separation line.
     bar_bottom = 78
-    pygame.draw.line(surface, common.BORDER, (32, bar_bottom), (common.WIDTH - 32, bar_bottom), 1)
+    pygame.draw.line(surface, common.BORDER, view.at((32, bar_bottom)), view.at((common.WIDTH - 32, bar_bottom)), view.u(1))
 
     # Left: drawn logo mark + display wordmark + subtle collection label.
-    logo = _get_logo_mark(38)
-    surface.blit(logo, logo.get_rect(midleft=(32, 40)))
+    logo = _get_logo_mark(view.u(38))
+    surface.blit(logo, logo.get_rect(midleft=view.at((32, 40))))
     word_rect = common.draw_text(
         surface,
         "Game Hub",
@@ -207,7 +209,7 @@ def draw_top_bar(surface, theme_btn, motion_btn, mute_btn, mouse_pos):
     )
     # Small calm divider dot and subtitle.
     dot_x = word_rect.right + 16
-    pygame.draw.circle(surface, common.BORDER, (dot_x, 40), 3)
+    pygame.draw.circle(surface, common.BORDER, view.at((dot_x, 40)), view.u(3))
     common.draw_text(
         surface,
         "Six Classic Tabletop Games",
@@ -225,7 +227,7 @@ def draw_top_bar(surface, theme_btn, motion_btn, mute_btn, mouse_pos):
 
 
 def _cached_tinted_card(size, accent, radius, highlight_level=0):
-    """Build and cache a rounded card body tinted subtly with a game's accent."""
+    """Build and cache a rounded card body tinted subtly with a game's accent (size in pixels)."""
     key = ("tinted_card", size, accent, radius, highlight_level, common.CURRENT_THEME)
     cached = _UI_CACHE.get(key)
     if cached is not None:
@@ -256,12 +258,13 @@ def _cached_tinted_card(size, accent, radius, highlight_level=0):
     card.blit(spot, spot.get_rect(center=(int(w * 0.56), int(h * 0.30))))
 
     # Crisp rim border + delicate top catchlight inset safely inside the corners.
-    pygame.draw.rect(card, border_col, (0, 0, w, h), width=border_w, border_radius=radius)
+    thin = view.u(1)
+    pygame.draw.rect(card, border_col, (0, 0, w, h), width=view.u(border_w), border_radius=radius)
     hi_col = (*effects.mix(common.WHITE, accent, 0.55), 52 if highlight_level else 34)
-    hi_line = pygame.Surface((w, 2), pygame.SRCALPHA)
-    inset = min(w // 3, radius + 8)
-    pygame.draw.line(hi_line, hi_col, (inset, 0), (w - inset, 0), 1)
-    card.blit(hi_line, (0, 1))
+    inset = min(w // 3, radius + view.u(8))
+    hi_line = pygame.Surface((w - 2 * inset + 1, thin), pygame.SRCALPHA)
+    hi_line.fill(hi_col)
+    card.blit(hi_line, (inset, thin))
 
     _UI_CACHE[key] = card
     return card
@@ -283,18 +286,19 @@ def _draw_play_pill(surface, rect, accent, active):
         text_col = common.TEXT
         border_col = effects.mix(common.BORDER, accent, 0.48)
 
-    pygame.draw.rect(surface, fill, rect, border_radius=radius)
-    pygame.draw.rect(surface, border_col, rect, width=1, border_radius=radius)
+    pygame.draw.rect(surface, fill, view.rect(rect), border_radius=view.u(radius))
+    pygame.draw.rect(surface, border_col, view.rect(rect), width=view.u(1), border_radius=view.u(radius))
 
     font = common.get_font(14, bold=True)
     label = font.render("Play", True, text_col)
-    label_rect = label.get_rect(midleft=(rect.left + 14, rect.centery))
+    label_rect = label.get_rect(midleft=view.at((rect.left + 14, rect.centery)))
     surface.blit(label, label_rect)
 
     # Small right-pointing play triangle beside the text.
-    tx = label_rect.right + 7
-    ty = rect.centery
-    tri = [(tx, ty - 4), (tx + 6, ty), (tx, ty + 4)]
+    tx = label_rect.right + view.u(7)
+    ty = label_rect.centery
+    arrow_w, arrow_h = view.u(6), view.u(4)
+    tri = [(tx, ty - arrow_h), (tx + arrow_w, ty), (tx, ty + arrow_h)]
     pygame.draw.polygon(surface, text_col, tri)
 
 
@@ -309,7 +313,10 @@ def _get_glint_sprite(radius, colour):
 
 
 def _draw_hover_game_accent(surface, module_name, art_center, art_size, hover_t, anim_t):
-    """Draw one small game-specific movement on hover (disabled in reduced motion)."""
+    """Draw one small game-specific movement on hover (disabled in reduced motion).
+
+    art_center and art_size are in real pixels, and every part is a fraction of them.
+    """
     if hover_t <= 0.05 or motion.is_reduced():
         return
 
@@ -346,7 +353,7 @@ def _draw_hover_game_accent(surface, module_name, art_center, art_size, hover_t,
         if base_die is None:
             base_die = pygame.Surface((die_side, die_side), pygame.SRCALPHA)
             pygame.draw.rect(base_die, (244, 248, 255), (0, 0, die_side, die_side), border_radius=max(3, die_side // 4))
-            pygame.draw.rect(base_die, (170, 184, 210), (0, 0, die_side, die_side), width=1, border_radius=max(3, die_side // 4))
+            pygame.draw.rect(base_die, (170, 184, 210), (0, 0, die_side, die_side), width=view.u(1), border_radius=max(3, die_side // 4))
             pip_r = max(1, die_side // 10)
             for px_f, py_f in ((0.28, 0.28), (0.72, 0.28), (0.50, 0.50), (0.28, 0.72), (0.72, 0.72)):
                 pygame.draw.circle(base_die, (24, 34, 58), (int(die_side * px_f), int(die_side * py_f)), pip_r)
@@ -393,7 +400,7 @@ _fit_cache = {}
 
 
 def _fit_art(module_name, max_height, max_size):
-    """Return (size, dx, dy) so the visible art fits max_height and is centred.
+    """Return (size, dx, dy) in design units so the visible art fits max_height and is centred.
 
     The pictures have transparent margins, so we measure the visible part first.
     """
@@ -525,7 +532,7 @@ class LobbyView:
             chip_x = self.left_x
             for mod in self.recent_mods:
                 label = self.title_by_mod[mod]
-                chip_w = common.get_font(14, bold=True).size(label)[0] + 48
+                chip_w = common.text_width(label, 14, bold=True) + 48
                 rect = pygame.Rect(chip_x, chip_y, chip_w, chip_h)
                 chip_x += chip_w + gap
                 self.recent_buttons.append((mod, common.Button(rect, label, font_size=14)))
@@ -604,17 +611,18 @@ class LobbyView:
         lifted = hover_t > 0.35
         sh_blur = 22 if lifted else 16
         sh_alpha = 145 if lifted else 115
-        shadow = effects.soft_shadow(rect.size, theme.RADIUS_CARD, blur=sh_blur, alpha=sh_alpha)
-        surface.blit(shadow, (rect.x - sh_blur + 2, rect.y - sh_blur + 7 + int(round(5 * hover_t))))
+        area = view.rect(rect)
+        radius = view.u(theme.RADIUS_CARD)
+        shadow = effects.soft_shadow(area.size, radius, blur=view.u(sh_blur), alpha=sh_alpha)
+        surface.blit(shadow, view.at((rect.x - sh_blur + 2, rect.y - sh_blur + 7 + int(round(5 * hover_t)))))
 
         # Tinted hero card surface.
-        card_img = _cached_tinted_card(rect.size, accent, theme.RADIUS_CARD, highlight_level=1 if hover_t > 0.3 else 0)
-        surface.blit(card_img, rect.topleft)
+        card_img = _cached_tinted_card(area.size, accent, radius, highlight_level=1 if hover_t > 0.3 else 0)
+        surface.blit(card_img, area)
 
         # Top row inside featured card: status badge + category label.
         badge_text = "Last played" if self.featured_is_recent else "Featured"
-        badge_font = common.get_font(14, bold=True)
-        bw = badge_font.size(badge_text)[0] + 24
+        bw = common.text_width(badge_text, 14, bold=True) + 24
         badge_rect = pygame.Rect(rect.left + 24, rect.top + 22, bw, 28)
         badge_fill = effects.mix(common.SURFACE_LIGHT, accent, 0.28)
         if common.CURRENT_THEME == "contrast":
@@ -622,18 +630,20 @@ class LobbyView:
             badge_text_col = theme.readable_text_on(badge_fill)
         else:
             badge_text_col = common.TEXT
-        pygame.draw.rect(surface, badge_fill, badge_rect, border_radius=14)
-        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.65), badge_rect, width=1, border_radius=14)
+        badge_px = view.rect(badge_rect)
+        pygame.draw.rect(surface, badge_fill, badge_px, border_radius=view.u(14))
+        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.65), badge_px, width=view.u(1), border_radius=view.u(14))
         common.draw_text(surface, badge_text, 14, badge_text_col, center=badge_rect.center, bold=True)
 
         cat_img = common.get_font(14).render(info["category"], True, common.MUTED)
-        surface.blit(cat_img, cat_img.get_rect(midright=(rect.right - 24, badge_rect.centery)))
+        surface.blit(cat_img, cat_img.get_rect(midright=view.at((rect.right - 24, badge_rect.centery))))
 
         # Big sculptural artwork with gentle parallax tilt + game hover accent.
         # Fit the visible art between the badge row and the title.
         art_top, art_bottom = rect.top + 62, self.featured_play_btn.rect.top + ent_dy + lift_y - 132
         art_size, off_x, off_y = _fit_art(mod, art_bottom - art_top, 340)
-        art_img = art.draw_art(mod, art_size)
+        art_px = view.u(art_size)
+        art_img = art.draw_art(mod, art_px)
         art_cx = rect.centerx + off_x
         art_cy = (art_top + art_bottom) // 2 + off_y
 
@@ -645,10 +655,9 @@ class LobbyView:
             py = ny * 6.0 * hover_t
         gx, gy = _game_hover_offset(mod, hover_t, self._anim_time)
 
-        draw_cx = int(round(art_cx + px + gx))
-        draw_cy = int(round(art_cy + py + gy))
-        surface.blit(art_img, art_img.get_rect(center=(draw_cx, draw_cy)))
-        _draw_hover_game_accent(surface, mod, (draw_cx, draw_cy), art_size, hover_t, self._anim_time)
+        art_center = view.at((art_cx + px + gx, art_cy + py + gy))
+        surface.blit(art_img, art_img.get_rect(center=art_center))
+        _draw_hover_game_accent(surface, mod, art_center, art_px, hover_t, self._anim_time)
 
         # Lower metadata block: title, tagline, true mode facts, primary Play button.
         play_rect = self.featured_play_btn.rect.move(0, ent_dy + lift_y)
@@ -708,21 +717,21 @@ class LobbyView:
                 border = effects.mix(common.BORDER, accent, 0.72 if hovered else 0.30)
                 bw = 1
 
-            pygame.draw.rect(surface, fill, rect, border_radius=radius)
-            pygame.draw.rect(surface, border, rect, width=bw, border_radius=radius)
+            pygame.draw.rect(surface, fill, view.rect(rect), border_radius=view.u(radius))
+            pygame.draw.rect(surface, border, view.rect(rect), width=view.u(bw), border_radius=view.u(radius))
 
             # Small coloured accent dot + readable title.
             dot_x = rect.left + 14
-            pygame.draw.circle(surface, accent, (dot_x, rect.centery), 4)
+            pygame.draw.circle(surface, accent, view.at((dot_x, rect.centery)), view.u(4))
             font = common.get_font(14, bold=hovered)
             text = btn.text
             max_w = rect.width - 30
-            if font.size(text)[0] > max_w:
-                while len(text) > 4 and font.size(text + "...")[0] > max_w:
+            if common.text_width(text, 14, bold=hovered) > max_w:
+                while len(text) > 4 and common.text_width(text + "...", 14, bold=hovered) > max_w:
                     text = text[:-1]
                 text = text.rstrip() + "..."
             img = font.render(text, True, common.TEXT)
-            surface.blit(img, img.get_rect(midleft=(dot_x + 10, rect.centery)))
+            surface.blit(img, img.get_rect(midleft=view.at((dot_x + 10, rect.centery))))
 
             if btn.focused:
                 _draw_focus_ring(surface, rect, radius, accent)
@@ -744,12 +753,14 @@ class LobbyView:
         sh_alpha = 150 if lifted else 105
         sh_dy = 5 + int(round(7 * hover_t))
         sh_dx = 2 + int(round(2 * hover_t))
-        shadow = effects.soft_shadow(rect.size, theme.RADIUS_CARD, blur=sh_blur, alpha=sh_alpha)
-        surface.blit(shadow, (rect.x - sh_blur + sh_dx, rect.y - sh_blur + sh_dy))
+        area = view.rect(rect)
+        radius = view.u(theme.RADIUS_CARD)
+        shadow = effects.soft_shadow(area.size, radius, blur=view.u(sh_blur), alpha=sh_alpha)
+        surface.blit(shadow, view.at((rect.x - sh_blur + sh_dx, rect.y - sh_blur + sh_dy)))
 
         # Tinted shaded card background.
-        card_img = _cached_tinted_card(rect.size, accent, theme.RADIUS_CARD, highlight_level=1 if lifted else 0)
-        surface.blit(card_img, rect.topleft)
+        card_img = _cached_tinted_card(area.size, accent, radius, highlight_level=1 if lifted else 0)
+        surface.blit(card_img, area)
 
         # Subtle category label tucked at top-left inside the card.
         common.draw_text(
@@ -762,7 +773,8 @@ class LobbyView:
 
         # Artwork kept clear of the card edge, the category label, and the title.
         art_size, off_x, off_y = _fit_art(mod_name, 108, 156)
-        art_img = art.draw_art(mod_name, art_size)
+        art_px = view.u(art_size)
+        art_img = art.draw_art(mod_name, art_px)
         base_cx = rect.centerx + off_x
         base_cy = rect.top + 102 + off_y
 
@@ -774,10 +786,9 @@ class LobbyView:
             py = ny * 5.0 * hover_t
         gx, gy = _game_hover_offset(mod_name, hover_t, self._anim_time)
 
-        art_cx = int(round(base_cx + px + gx))
-        art_cy = int(round(base_cy + py + gy))
-        surface.blit(art_img, art_img.get_rect(center=(art_cx, art_cy)))
-        _draw_hover_game_accent(surface, mod_name, (art_cx, art_cy), art_size, hover_t, self._anim_time)
+        art_center = view.at((base_cx + px + gx, base_cy + py + gy))
+        surface.blit(art_img, art_img.get_rect(center=art_center))
+        _draw_hover_game_accent(surface, mod_name, art_center, art_px, hover_t, self._anim_time)
 
         # Title (fit cleanly inside card width with display font).
         title_size = 19 if len(title) <= 14 else 17
@@ -805,8 +816,8 @@ class LobbyView:
         if HAS_DIFFICULTY_MAP.get(mod_name, False):
             diff_rect = pygame.Rect(rect.left + 16, row_cy - 14, 92, 28)
             pill_bg = common.SURFACE_LIGHT if common.CURRENT_THEME == "contrast" else effects.mix(common.SURFACE, common.SURFACE_LIGHT, 0.7)
-            pygame.draw.rect(surface, pill_bg, diff_rect, border_radius=8)
-            pygame.draw.rect(surface, common.BORDER, diff_rect, width=1, border_radius=8)
+            pygame.draw.rect(surface, pill_bg, view.rect(diff_rect), border_radius=view.u(8))
+            pygame.draw.rect(surface, common.BORDER, view.rect(diff_rect), width=view.u(1), border_radius=view.u(8))
             common.draw_text(surface, "Easy / Hard", 14, common.MUTED if common.CURRENT_THEME != "contrast" else common.TEXT, center=diff_rect.center)
 
         play_rect = pygame.Rect(rect.right - 84, row_cy - 15, 68, 30)
@@ -828,8 +839,8 @@ class LobbyView:
         if status_message:
             toast = pygame.Rect(0, 0, 420, 36)
             toast.center = (common.WIDTH // 2, common.HEIGHT - 20)
-            pygame.draw.rect(surface, common.SURFACE_LIGHT, toast, border_radius=10)
-            pygame.draw.rect(surface, common.WARNING, toast, width=1, border_radius=10)
+            pygame.draw.rect(surface, common.SURFACE_LIGHT, view.rect(toast), border_radius=view.u(10))
+            pygame.draw.rect(surface, common.WARNING, view.rect(toast), width=view.u(1), border_radius=view.u(10))
             common.draw_text(surface, status_message, 15, common.WARNING, center=toast.center, bold=True)
 
 
@@ -943,12 +954,13 @@ class SetupView:
         rect = button.rect
         lift_y = -int(round(3 * hover_t)) if not motion.is_reduced() else 0
         draw_rect = rect.move(0, lift_y)
+        area = view.rect(draw_rect)
         radius = 14
 
         if hover_t > 0.15:
             sh_blur = 14
-            shadow = effects.soft_shadow(draw_rect.size, radius, blur=sh_blur, alpha=110)
-            surface.blit(shadow, (draw_rect.x - sh_blur + 1, draw_rect.y - sh_blur + 5))
+            shadow = effects.soft_shadow(area.size, view.u(radius), blur=view.u(sh_blur), alpha=110)
+            surface.blit(shadow, view.at((draw_rect.x - sh_blur + 1, draw_rect.y - sh_blur + 5)))
 
         if common.CURRENT_THEME == "contrast":
             fill = common.SURFACE_LIGHT if hover_t > 0.25 else common.SURFACE
@@ -959,12 +971,12 @@ class SetupView:
             border = effects.mix(common.BORDER, accent, 0.75 * hover_t + 0.20)
             bw = 2 if hover_t > 0.25 else 1
 
-        pygame.draw.rect(surface, fill, draw_rect, border_radius=radius)
-        pygame.draw.rect(surface, border, draw_rect, width=bw, border_radius=radius)
+        pygame.draw.rect(surface, fill, area, border_radius=view.u(radius))
+        pygame.draw.rect(surface, border, area, width=view.u(bw), border_radius=view.u(radius))
 
         # Left vertical colour indicator bar.
         bar = pygame.Rect(draw_rect.left + 14, draw_rect.top + 18, 5, draw_rect.height - 36)
-        pygame.draw.rect(surface, accent, bar, border_radius=3)
+        pygame.draw.rect(surface, accent, view.rect(bar), border_radius=view.u(3))
 
         # Title + one-line explanation.
         tx = draw_rect.left + 34
@@ -972,17 +984,16 @@ class SetupView:
         common.draw_text(surface, subtitle, 15, common.MUTED, topleft=(tx, draw_rect.top + 56))
 
         # Compact right badge / arrow cue.
-        badge_font = common.get_font(14, bold=True)
-        bw_px = badge_font.size(badge_text)[0] + 22
-        b_rect = pygame.Rect(draw_rect.right - bw_px - 18, draw_rect.top + 22, bw_px, 28)
+        badge_w = common.text_width(badge_text, 14, bold=True) + 22
+        b_rect = pygame.Rect(draw_rect.right - badge_w - 18, draw_rect.top + 22, badge_w, 28)
         if hover_t > 0.35 or button.focused:
             b_fill = accent
             b_col = theme.readable_text_on(b_fill)
         else:
             b_fill = common.SURFACE if common.CURRENT_THEME != "contrast" else common.SURFACE_LIGHT
             b_col = common.TEXT
-        pygame.draw.rect(surface, b_fill, b_rect, border_radius=14)
-        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.5), b_rect, width=1, border_radius=14)
+        pygame.draw.rect(surface, b_fill, view.rect(b_rect), border_radius=view.u(14))
+        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.5), view.rect(b_rect), width=view.u(1), border_radius=view.u(14))
         common.draw_text(surface, badge_text, 14, b_col, center=b_rect.center, bold=True)
 
         if button.focused:
@@ -997,21 +1008,23 @@ class SetupView:
         effects.draw_card(surface, self.panel_rect, common.SURFACE, radius=theme.RADIUS_CARD, elevation=1.4)
 
         # Left showcase stage tinted with the game's accent.
-        stage_bg = _cached_tinted_card(self.stage_rect.size, accent, 14, highlight_level=0)
-        surface.blit(stage_bg, self.stage_rect.topleft)
+        stage_px = view.rect(self.stage_rect)
+        stage_bg = _cached_tinted_card(stage_px.size, accent, view.u(14), highlight_level=0)
+        surface.blit(stage_bg, stage_px)
 
         # Category badge at top-left of showcase.
         cat_text = info["category"]
-        cat_w = common.get_font(14, bold=True).size(cat_text)[0] + 22
+        cat_w = common.text_width(cat_text, 14, bold=True) + 22
         cat_rect = pygame.Rect(self.stage_rect.left + 22, self.stage_rect.top + 22, cat_w, 28)
-        pygame.draw.rect(surface, effects.mix(common.SURFACE_LIGHT, accent, 0.25), cat_rect, border_radius=14)
-        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.55), cat_rect, width=1, border_radius=14)
+        cat_px = view.rect(cat_rect)
+        pygame.draw.rect(surface, effects.mix(common.SURFACE_LIGHT, accent, 0.25), cat_px, border_radius=view.u(14))
+        pygame.draw.rect(surface, effects.mix(common.BORDER, accent, 0.55), cat_px, width=view.u(1), border_radius=view.u(14))
         common.draw_text(surface, cat_text, 14, common.TEXT, center=cat_rect.center, bold=True)
 
         # Large sculpted artwork floating gently on the showcase stage.
-        art_img = art.draw_art(module_name, 276)
+        art_img = art.draw_art(module_name, view.u(276))
         float_y = 0.0 if motion.is_reduced() else math.sin(self._anim_time * 2.2) * 4.0
-        art_center = (self.stage_rect.centerx, int(round(self.stage_rect.top + 224 + float_y)))
+        art_center = view.at((self.stage_rect.centerx, self.stage_rect.top + 224 + float_y))
         surface.blit(art_img, art_img.get_rect(center=art_center))
 
         # Game title & tagline at the bottom of the showcase stage.

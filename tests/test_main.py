@@ -283,25 +283,25 @@ class TestMainApp(unittest.TestCase):
         self.assertFalse(self.app.transition.active)
         self.assertIsNone(self.app._transition_snapshot)
 
-    def test_window_scaled_fallback(self):
+    def test_borderless_fullscreen_with_window_fallback(self):
         fallback_surf = pygame.Surface((common.WIDTH, common.HEIGHT))
         calls = []
 
         def fake_set_mode(size, flags=0):
             calls.append((size, flags))
-            if flags & pygame.SCALED:
-                raise pygame.error("SCALED unavailable")
+            if flags & pygame.NOFRAME:
+                raise pygame.error("full screen unavailable")
             return fallback_surf
 
         with mock.patch.dict(os.environ, {"SDL_VIDEODRIVER": "windows"}), mock.patch(
             "pygame.display.set_mode", side_effect=fake_set_mode
-        ):
+        ), mock.patch("pygame.display.get_desktop_sizes", return_value=[(1920, 1080)]):
             screen = main._create_window()
 
         self.assertIs(screen, fallback_surf)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][1], pygame.SCALED | pygame.RESIZABLE)
-        self.assertEqual(calls[1][1], 0)
+        self.assertEqual(calls[0], ((1920, 1080), pygame.NOFRAME))
+        self.assertEqual(calls[1], (main.WINDOW_SIZE, pygame.RESIZABLE))
 
     def test_missing_module_shows_message_without_crashing(self):
         self._saved_modules["tictactoe"] = sys.modules.get("tictactoe")

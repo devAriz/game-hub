@@ -2,11 +2,13 @@
 
 Every surface-creating helper caches its result in a bounded dictionary and
 returns a shared ``pygame.Surface`` that callers must **not** modify.
+Sizes are real pixels (use ``view.u``); only ``draw_card`` takes a design rectangle.
 All functions work without an active display window (no ``convert_alpha``).
 """
 
 import math
 import pygame
+import view
 
 # Maximum number of cached rendered surfaces before evicting the oldest entry.
 MAX_CACHE_SIZE = 256
@@ -14,7 +16,7 @@ MAX_CACHE_SIZE = 256
 # Shared cache of rendered surfaces keyed by normalized arguments.
 _CACHE = {}
 
-# Tiny permanent cache for colour-independent unit light maps (at most 4 items).
+# Tiny permanent cache for colour-independent unit light maps, keyed by (kind, map size).
 _LIGHT_MAPS = {}
 
 # Shared top-left-front studio light direction (unit vector) and half-vector.
@@ -25,6 +27,11 @@ _HALF_DIR = (-0.287, -0.309, 0.907)
 def clear_cache():
     """Remove all cached surfaces from the effects cache."""
     _CACHE.clear()
+
+
+def _map_size(n):
+    """Return the light-map size for this window, so big pieces never use an enlarged map."""
+    return n * math.ceil(view.scale)
 
 
 def _clamp_byte(value):
@@ -228,8 +235,9 @@ def _card_body(size, colour, radius, elevation):
 
     # Outer rim border: calm, tactile, never a harsh neon stroke.
     rim_big = pygame.Surface((big_w, big_h), pygame.SRCALPHA)
+    line = scale * view.u(1)
     rim_col = (*lighter(rgb, 0.22), 86)
-    pygame.draw.rect(rim_big, rim_col, (0, 0, big_w, big_h), width=scale, border_radius=big_rad)
+    pygame.draw.rect(rim_big, rim_col, (0, 0, big_w, big_h), width=line, border_radius=big_rad)
     rim = pygame.transform.smoothscale(rim_big, (width, height))
 
     # Crisp thin top specular bevel fading smoothly down the upper corners.
@@ -238,14 +246,14 @@ def _card_body(size, colour, radius, elevation):
     pygame.draw.rect(
         hi_big,
         hi_col,
-        (scale, scale, max(1, big_w - 2 * scale), max(1, big_h - 2 * scale)),
-        width=scale,
-        border_radius=max(0, big_rad - scale),
+        (line, line, max(1, big_w - 2 * line), max(1, big_h - 2 * line)),
+        width=line,
+        border_radius=max(0, big_rad - line),
     )
     hi = pygame.transform.smoothscale(hi_big, (width, height))
 
     # Fade the top highlight smoothly so it only graces the top edge and upper bend.
-    fade_h = max(4, min(height, max(rad + 6, height // 4)))
+    fade_h = max(4, min(height, max(rad + view.u(6), height // 4)))
     fade_strip = pygame.Surface((1, height), pygame.SRCALPHA)
     for y in range(fade_h):
         t = 1.0 - (y / max(1, fade_h - 1))
@@ -260,25 +268,29 @@ def _card_body(size, colour, radius, elevation):
 
 
 def draw_card(surface, rect, colour, radius=16, elevation=1):
-    """Draw a tactile shaded card with shadow, gentle gradient, and top highlight."""
-    r = pygame.Rect(rect)
-    if r.width <= 0 or r.height <= 0:
+    """Draw a tactile shaded card with shadow, gentle gradient, and top highlight.
+
+    ``rect`` and ``radius`` are in design units.
+    """
+    if rect[2] <= 0 or rect[3] <= 0:
         return
+    r = view.rect(rect)
+    radius = view.u(radius)
 
     elev = max(0.0, float(elevation))
     if elev > 0.0:
         # Broad soft drop shadow shifted gently down-right (light is top-left).
-        drop_blur = max(6, int(round(10 + 8 * elev)))
+        drop_blur = view.u(max(6, int(round(10 + 8 * elev))))
         drop_alpha = min(215, int(round(95 + 36 * elev)))
-        drop_dx = max(1, int(round(1.8 * elev)))
-        drop_dy = max(2, int(round(4 + 4.0 * elev)))
+        drop_dx = view.u(max(1, int(round(1.8 * elev))))
+        drop_dy = view.u(max(2, int(round(4 + 4.0 * elev))))
         drop = soft_shadow((r.width, r.height), radius, blur=drop_blur, alpha=drop_alpha)
         surface.blit(drop, (r.x - drop_blur + drop_dx, r.y - drop_blur + drop_dy))
 
         # Tighter contact shadow right under the card to ground it on the table.
-        contact_blur = max(3, int(round(4 + 1.5 * elev)))
+        contact_blur = view.u(max(3, int(round(4 + 1.5 * elev))))
         contact_alpha = min(185, int(round(95 + 18 * elev)))
-        contact_dy = max(1, int(round(1 + elev)))
+        contact_dy = view.u(max(1, int(round(1 + elev))))
         contact = soft_shadow((r.width, r.height), radius, blur=contact_blur, alpha=contact_alpha)
         surface.blit(contact, (r.x - contact_blur, r.y - contact_blur + contact_dy))
 
@@ -306,12 +318,12 @@ def _shade_from_normal(nx, ny, nz, base_ambient, diffuse_gain, spec_scale, grad_
 
 
 def _sphere_light_maps():
-    """Build and cache reusable 48x48 diffuse and specular light maps for spheres."""
-    cached = _LIGHT_MAPS.get("sphere")
+    """Build and cache reusable square diffuse and specular light maps for spheres."""
+    n = _map_size(48)
+    cached = _LIGHT_MAPS.get(("sphere", n))
     if cached is not None:
         return cached
 
-    n = 48
     shade_buf = bytearray(n * n * 4)
     spec_buf = bytearray(n * n * 4)
     idx = 0
@@ -343,7 +355,7 @@ def _sphere_light_maps():
 
     shade_surf = pygame.image.frombytes(bytes(shade_buf), (n, n), "RGBA")
     spec_surf = pygame.image.frombytes(bytes(spec_buf), (n, n), "RGBA")
-    _LIGHT_MAPS["sphere"] = (shade_surf, spec_surf)
+    _LIGHT_MAPS[("sphere", n)] = (shade_surf, spec_surf)
     return shade_surf, spec_surf
 
 
@@ -377,13 +389,13 @@ def _disc_slope(dist, rings):
 
 
 def _disc_light_maps(rings):
-    """Build and cache reusable 112x112 diffuse and specular light maps for discs."""
-    map_key = "disc_rings" if rings else "disc_plain"
+    """Build and cache reusable square diffuse and specular light maps for discs."""
+    n = _map_size(112)
+    map_key = ("disc_rings" if rings else "disc_plain", n)
     cached = _LIGHT_MAPS.get(map_key)
     if cached is not None:
         return cached
 
-    n = 112
     shade_buf = bytearray(n * n * 4)
     spec_buf = bytearray(n * n * 4)
     idx = 0
@@ -437,12 +449,12 @@ def _disc_light_maps(rings):
 
 
 def _glow_alpha_map():
-    """Build and cache a reusable 64x64 smooth radial falloff mask for glows."""
-    cached = _LIGHT_MAPS.get("glow_mask")
+    """Build and cache a reusable square smooth radial falloff mask for glows."""
+    n = _map_size(64)
+    cached = _LIGHT_MAPS.get(("glow_mask", n))
     if cached is not None:
         return cached
 
-    n = 64
     buf = bytearray(n * n * 4)
     idx = 0
     for y in range(n):
@@ -464,7 +476,7 @@ def _glow_alpha_map():
             idx += 4
 
     mask = pygame.image.frombytes(bytes(buf), (n, n), "RGBA")
-    _LIGHT_MAPS["glow_mask"] = mask
+    _LIGHT_MAPS[("glow_mask", n)] = mask
     return mask
 
 

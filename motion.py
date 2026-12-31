@@ -9,6 +9,7 @@ import math
 import random
 import pygame
 import effects
+import view
 
 # Global reduced-motion flag shared across all motion helpers.
 _reduced = False
@@ -361,6 +362,7 @@ class Confetti:
         cos = math.cos
         sin = math.sin
         draw_polygon = pygame.draw.polygon
+        zoom = view.scale
 
         for p in self._pieces:
             remaining = p.life - elapsed
@@ -368,7 +370,7 @@ class Confetti:
                 continue
 
             # Shrink gracefully near the end of life and squash height for 3D tumble.
-            scale = remaining / fade_window if remaining < fade_window else 1.0
+            scale = zoom * (remaining / fade_window if remaining < fade_window else 1.0)
             flip_cos = cos(p.flip)
             hw = p.half_w * scale
             hh = max(1.0, p.half_h * abs(flip_cos) * scale)
@@ -381,8 +383,8 @@ class Confetti:
             dx_h = -hh * sa
             dy_h = hh * ca
 
-            px = p.x
-            py = p.y
+            px = p.x * zoom
+            py = p.y * zoom
             draw_polygon(
                 surface,
                 colour,
@@ -407,10 +409,7 @@ class Pulse:
         self.elapsed = 0.0
         self.done = bool(_reduced)
 
-        # Reusable local canvas keeps per-frame allocation at zero.
-        canvas_size = (self.MAX_RADIUS + 16) * 2
-        self._canvas = pygame.Surface((canvas_size, canvas_size), pygame.SRCALPHA)
-        self._mid = canvas_size // 2
+        self._canvas = None
 
     def update(self, dt):
         """Advance the pulse animation by ``dt`` seconds."""
@@ -431,23 +430,26 @@ class Pulse:
         t = _clamp01(self.elapsed / self.DURATION)
         eased = ease_out(t)
         fade = (1.0 - t) * (1.0 - t)
+        center = view.at(self.center)
 
         # Soft central glow that settles quickly.
         glow_alpha = int(round(58 * fade))
         if glow_alpha > 1:
             glow_rad = max(12, int(round(36 + 52 * eased)))
-            halo = effects.glow(glow_rad, self.colour, alpha=glow_alpha)
-            surface.blit(halo, halo.get_rect(center=self.center))
+            halo = effects.glow(view.u(glow_rad), self.colour, alpha=glow_alpha)
+            surface.blit(halo, halo.get_rect(center=center))
 
         # Primary and trailing echo rings drawn anti-aliased on the reusable canvas.
+        mid = view.u(self.MAX_RADIUS + 16)
+        if self._canvas is None or self._canvas.get_width() != mid * 2:
+            self._canvas = pygame.Surface((mid * 2, mid * 2), pygame.SRCALPHA)
         self._canvas.fill((0, 0, 0, 0))
-        mid = self._mid
 
         primary_r = max(4, int(round(18 + (self.MAX_RADIUS - 18) * eased)))
         primary_alpha = int(round(170 * fade))
         if primary_alpha > 1:
             ring_col = (*effects.lighter(self.colour, 0.25), primary_alpha)
-            pygame.draw.aacircle(self._canvas, ring_col, (mid, mid), primary_r, width=3)
+            pygame.draw.aacircle(self._canvas, ring_col, (mid, mid), view.u(primary_r), width=view.u(3))
 
         if t > 0.14:
             t2 = _clamp01((t - 0.14) / 0.86)
@@ -455,18 +457,22 @@ class Pulse:
             echo_alpha = int(round(105 * (1.0 - t2) * (1.0 - t2)))
             if echo_alpha > 1:
                 echo_col = (*self.colour, echo_alpha)
-                pygame.draw.aacircle(self._canvas, echo_col, (mid, mid), echo_r, width=2)
+                pygame.draw.aacircle(self._canvas, echo_col, (mid, mid), view.u(echo_r), width=view.u(2))
 
-        surface.blit(self._canvas, self._canvas.get_rect(center=self.center))
+        surface.blit(self._canvas, self._canvas.get_rect(center=center))
 
 
 class Ambient:
-    """Three or four huge, very faint pre-rendered lights drifting slowly."""
+    """Three or four huge, very faint pre-rendered lights drifting slowly over the whole window."""
 
     def __init__(self, size):
+        self._time = 0.0
+        self.resize(size)
+
+    def resize(self, size):
+        """Draw the lights again for a new window size without restarting their drift."""
         self.width = max(1, int(size[0]))
         self.height = max(1, int(size[1]))
-        self._time = 0.0
         self._orbs = []
 
         # Three calm, huge low-alpha midnight lights drifting slowly around the canvas.
@@ -479,6 +485,7 @@ class Ambient:
 
         # Pre-render each light once onto a black RGB surface for fast additive blits.
         for radius, colour, alpha, ax, ay, dx, dy, fx, fy, phase in specs:
+            radius = view.u(radius)
             glow_img = effects.glow(radius, colour, alpha=alpha)
             rgb_orb = pygame.Surface(glow_img.get_size())
             rgb_orb.fill((0, 0, 0))

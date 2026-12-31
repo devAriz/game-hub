@@ -1,14 +1,19 @@
 """Entry point for Game Hub: window setup, settings, transitions, and main loop."""
 
+import ctypes
 import importlib
 import os
+import sys
 import pygame
+import art
 import common
+import effects
 import lobby
 import motion
 import settings
 import sounds
 import theme
+import view
 
 # Table of (display title, module name) in display order.
 GAMES = [
@@ -21,16 +26,35 @@ GAMES = [
 ]
 
 
-def _create_window():
-    """Open a 1280 x 720 resizable scaled window, falling back if SCALED fails."""
-    os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "1")
-    flags = pygame.SCALED | pygame.RESIZABLE
-    if os.environ.get("SDL_VIDEODRIVER") == "dummy":
-        flags = 0  # The invisible test display cannot scale.
+WINDOW_SIZE = (1280, 720)
+MIN_WINDOW = 300                 # ignore sizes too small to draw (such as a minimised window)
+
+
+def _use_real_pixels():
+    """Ask Windows for real pixels (DPI awareness). Must run before the window opens.
+
+    Without this Windows draws the program small and enlarges it, which looks blurry.
+    """
+    if sys.platform != "win32":
+        return
     try:
-        screen = pygame.display.set_mode((common.WIDTH, common.HEIGHT), flags)
-    except pygame.error:
-        screen = pygame.display.set_mode((common.WIDTH, common.HEIGHT))
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per monitor, v2
+    except (AttributeError, OSError):
+        ctypes.windll.user32.SetProcessDPIAware()                                 # older Windows
+
+
+def _create_window(fullscreen=True):
+    """Open a borderless window that fills the screen, or a normal resizable window."""
+    if os.environ.get("SDL_VIDEODRIVER") == "dummy":
+        fullscreen = False       # the invisible test display has no real screen to fill
+    screen = None
+    if fullscreen:
+        try:
+            screen = pygame.display.set_mode(pygame.display.get_desktop_sizes()[0], pygame.NOFRAME)
+        except pygame.error:
+            pass                 # fall back to a normal window
+    if screen is None:
+        screen = pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
     pygame.display.set_caption("Game Hub")
     return screen
 
@@ -39,6 +63,7 @@ class App:
     """Main application managing the lobby, setup screen, active game, and settings."""
 
     def __init__(self, screen=None):
+        _use_real_pixels()
         if not pygame.get_init():
             pygame.init()
         if not pygame.font.get_init():
@@ -53,11 +78,19 @@ class App:
         self._last_muted = sounds.is_muted()
         lobby.clear_ui_cache()
 
+        # Tests may pass in their own drawing surface instead of a window.
+        self.owns_window = screen is None
+        self.fullscreen = self.owns_window
         self.screen = _create_window() if screen is None else screen
+        view.set_size(self.screen.get_size())
+        if self.owns_window:                    # show the background while the pictures are drawn
+            self.screen.fill(common.BG)
+            pygame.display.flip()
 
         self.running = True
         self.state = "menu"  # "menu", "setup", or "game"
         self.status_message = ""
+        self._quit_timer = 0.0  # Esc pressed twice in the lobby closes the program
 
         # Currently chosen game on the setup screen.
         self.selected_title = ""
@@ -97,7 +130,7 @@ class App:
         )
 
         # Ambient background lights and short screen-fade transition.
-        self.ambient = motion.Ambient((common.WIDTH, common.HEIGHT))
+        self.ambient = motion.Ambient(view.size)
         self.transition = motion.Transition(duration=0.22)
         self._transition_snapshot = None
         self._transition_stepped = False
@@ -167,6 +200,25 @@ class App:
             self._toggle_mute()
             sounds.play("click")
 
+    def toggle_fullscreen(self):
+        """Switch between borderless full screen and a window. The game is not touched."""
+        if not self.owns_window:
+            return
+        self.fullscreen = not self.fullscreen
+        self.resize(_create_window(self.fullscreen))
+
+    def resize(self, screen):
+        """Use a new window surface: only the scale and the pictures change, never the game."""
+        self.screen = screen
+        if screen.get_size() == view.size or min(screen.get_size()) < MIN_WINDOW:
+            return
+        view.set_size(screen.get_size())
+        effects.clear_cache()                     # pictures of the old size are no longer needed
+        art.clear_cache()
+        lobby.clear_ui_cache()
+        self.ambient.resize(view.size)
+        self._transition_snapshot = None          # the old picture has the old size
+
     def _open_setup(self, title, module_name):
         """Import the chosen game module and open its mode setup screen."""
         try:
@@ -177,6 +229,7 @@ class App:
 
         self._begin_transition()
         self.status_message = ""
+        self._quit_timer = 0.0
         self.selected_module = module
         self.selected_module_name = module_name
         self.selected_title = getattr(module.Game, "TITLE", title)
@@ -217,6 +270,15 @@ class App:
 
     def handle_event(self, event):
         """Process one pygame event for the current screen."""
+        if event.type == pygame.VIDEORESIZE and self.owns_window:
+            self.resize(pygame.display.get_surface())
+            return
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+            self.toggle_fullscreen()
+            return
+        if hasattr(event, "pos"):       # from here on every position is in design units
+            event = pygame.event.Event(event.type, {**event.dict, "pos": view.to_design(event.pos)})
+
         if event.type == pygame.QUIT:
             self.close()
             self.running = False
@@ -233,6 +295,12 @@ class App:
             return
 
         if self.state == "menu":
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                if self._quit_timer > 0:
+                    self.running = False
+                self._quit_timer = 2.5
+                self.status_message = "Press Esc again to close Game Hub"
+                return
             action = self.lobby.handle_event(event)
             if action is None:
                 return
@@ -290,8 +358,12 @@ class App:
                 self._leave_game()
             return
 
+        if self._quit_timer > 0:
+            self._quit_timer -= dt
+            if self._quit_timer <= 0:
+                self.status_message = ""
         self.ambient.update(dt)
-        mouse_pos = pygame.mouse.get_pos()
+        mouse_pos = view.mouse()
         if self.state == "menu":
             self.lobby.update(dt, mouse_pos)
         elif self.state == "setup":
@@ -307,24 +379,26 @@ class App:
             self.transition.draw(self.screen)
             return
 
+        # The background fills the whole window; everything else goes in the centred stage.
+        self.screen.fill(common.BG)
+        stage = self.screen.subsurface(view.frame)
         if self.state == "game" and self.game is not None:
-            self.game.draw(self.screen)
+            self.game.draw(stage)
         else:
-            self.screen.fill(common.BG)
             self.ambient.draw(self.screen)
-            mouse_pos = pygame.mouse.get_pos()
+            mouse_pos = view.mouse()
             lobby.draw_top_bar(
-                self.screen,
+                stage,
                 self.theme_button,
                 self.motion_button,
                 self.mute_button,
                 mouse_pos,
             )
             if self.state == "menu":
-                self.lobby.draw(self.screen, mouse_pos, status_message=self.status_message)
+                self.lobby.draw(stage, mouse_pos, status_message=self.status_message)
             elif self.state == "setup":
                 self.setup_view.draw(
-                    self.screen,
+                    stage,
                     self.selected_title,
                     self.selected_module_name,
                     self.setup_step,
