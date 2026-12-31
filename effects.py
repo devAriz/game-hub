@@ -209,6 +209,20 @@ def soft_shadow(size, radius, blur=16, alpha=120):
     return _cache_put(key, surface)
 
 
+def blit_shadow(surface, shadow, pos, card, radius):
+    """Blit a shadow, leaving out the middle that the solid card (pixel rect) covers anyway."""
+    area = shadow.get_rect(topleft=pos)
+    hole = card.inflate(-radius, -radius).clip(area)
+    for part in (
+        (area.left, area.top, area.width, hole.top - area.top),
+        (area.left, hole.bottom, area.width, area.bottom - hole.bottom),
+        (area.left, hole.top, hole.left - area.left, hole.height),
+        (hole.right, hole.top, area.right - hole.right, hole.height),
+    ):
+        part = pygame.Rect(part)
+        surface.blit(shadow, part, part.move(-area.left, -area.top))
+
+
 def _card_body(size, colour, radius, elevation):
     """Build and cache the shaded body, subtle rim, and top highlight of a card."""
     width, height = size

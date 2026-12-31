@@ -614,7 +614,8 @@ class LobbyView:
         area = view.rect(rect)
         radius = view.u(theme.RADIUS_CARD)
         shadow = effects.soft_shadow(area.size, radius, blur=view.u(sh_blur), alpha=sh_alpha)
-        surface.blit(shadow, view.at((rect.x - sh_blur + 2, rect.y - sh_blur + 7 + int(round(5 * hover_t)))))
+        shadow_pos = view.at((rect.x - sh_blur + 2, rect.y - sh_blur + 7 + int(round(5 * hover_t))))
+        effects.blit_shadow(surface, shadow, shadow_pos, area, radius)
 
         # Tinted hero card surface.
         card_img = _cached_tinted_card(area.size, accent, radius, highlight_level=1 if hover_t > 0.3 else 0)
@@ -756,7 +757,8 @@ class LobbyView:
         area = view.rect(rect)
         radius = view.u(theme.RADIUS_CARD)
         shadow = effects.soft_shadow(area.size, radius, blur=view.u(sh_blur), alpha=sh_alpha)
-        surface.blit(shadow, view.at((rect.x - sh_blur + sh_dx, rect.y - sh_blur + sh_dy)))
+        shadow_pos = view.at((rect.x - sh_blur + sh_dx, rect.y - sh_blur + sh_dy))
+        effects.blit_shadow(surface, shadow, shadow_pos, area, radius)
 
         # Tinted shaded card background.
         card_img = _cached_tinted_card(area.size, accent, radius, highlight_level=1 if lifted else 0)

@@ -1,5 +1,6 @@
 """Shared constants, themes, UI helpers, focus navigation, AI worker, and BaseGame."""
 
+import functools
 import math
 import os
 import threading
@@ -198,10 +199,15 @@ def text_width(text, size, bold=False, display=False):
     return math.ceil(get_font(size, bold, display).size(str(text))[0] / view.scale)
 
 
+@functools.lru_cache(maxsize=256)
+def _text_image(text, size, colour, bold, display, scale):
+    """Return a rendered line of text. The scale only makes a new window size draw new letters."""
+    return get_font(size, bold=bold, display=display).render(text, True, colour)
+
+
 def draw_text(surface, text, size, colour, center=None, topleft=None, bold=False, display=False):
     """Draw a single line of text at a design position and return its design rectangle."""
-    font = get_font(size, bold=bold, display=display)
-    image = font.render(str(text), True, colour)
+    image = _text_image(str(text), size, tuple(colour), bold, display, view.scale)
     rect = image.get_rect()
     if center is not None:
         rect.center = view.at(center)

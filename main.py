@@ -380,9 +380,11 @@ class App:
             return
 
         # The background fills the whole window; everything else goes in the centred stage.
-        self.screen.fill(common.BG)
+        in_game = self.state == "game" and self.game is not None
+        if not in_game or view.frame.size != view.size:     # a game covers the whole stage itself
+            self.screen.fill(common.BG)
         stage = self.screen.subsurface(view.frame)
-        if self.state == "game" and self.game is not None:
+        if in_game:
             self.game.draw(stage)
         else:
             self.ambient.draw(self.screen)
